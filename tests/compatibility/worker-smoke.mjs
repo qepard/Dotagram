@@ -13,6 +13,10 @@ const bindings={OWNER_USER_ID:'owner',SITES_IDENTITY_VERIFIED:'true',TELEGRAM_BO
   TELEGRAM_OWNER_USER_ID:'456',TELEGRAM_WEBHOOK_SECRET:'synthetic_secret',SUBSCRIPTION_ENCRYPTION_KEY:Buffer.alloc(32,5).toString('base64'),CALLBACK_ALLOWED_ORIGINS:'https://receiver.example.com'};
 const modules=readdirSync(root,{recursive:true}).filter(f=>String(f).endsWith('.js')).map(String).sort((a,b)=>a==='index.js'?-1:b==='index.js'?1:a.localeCompare(b));
 let callbacks=0,typing=0,notices=0,verified=0,ack=false,inflight=0,maxInflight=0;
+let imageReference;
+const mediaRequests=[];
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==','base64');
+const photo={file_id:'synthetic_photo',width:1,height:1};
 let release;const gate=new Promise(r=>{release=r;});const pause=ms=>new Promise(r=>setTimeout(r,ms));
 const sent=(text,id=99)=>({message_id:id,date:1794000000,from:{id:123,is_bot:true},chat:{id:456,type:'private'},text});
 const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,file)})),modulesRoot:root,
@@ -23,7 +27,10 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
     if(url.origin==='https://receiver.example.com') {
       const raw=await request.text(),headers=Object.fromEntries(request.headers),payload=new Webhook(secret).verify(raw,headers);
       if(payload.type==='verification') {verified++;return Response.json({challenge:payload.challenge});}
-      callbacks++;assert.equal(payload.data.text,'Synthetic owner text');assert.equal(payload.eventId,headers['webhook-id']);
+      callbacks++;
+      if(payload.data.image) {imageReference=payload.data.image.image_reference;assert.equal(payload.data.text,'');}
+      else assert.equal(payload.data.text,'Synthetic owner text');
+      assert.equal(payload.eventId,headers['webhook-id']);
       assert.equal(payload.data.chat_id,'456');assert.equal(payload.cursor,null);
       await gate;assert.ok(ack);
       if(scenario==='timeout'||scenario==='interrupt') {await pause(8000);return new Response(null,{status:503});}
@@ -31,8 +38,31 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
       const status=scenario==='permanent'?410:scenario==='rate-limit'?429:['exhaustion','notice-failure'].includes(scenario)?503:scenario==='retry'&&callbacks===1?503:204;
       return new Response(null,{status,headers:scenario==='rate-limit'?{'retry-after':'60'}:{}});
     }
-    assert.equal(url.origin,'https://api.telegram.org');const method=url.pathname.split('/').at(-1),body=await request.json();
+    if(url.origin==='https://files.oaiusercontent.com') return new Response(png,{headers:{'Content-Type':'image/png'}});
+    assert.equal(url.origin,'https://api.telegram.org');const method=url.pathname.split('/').at(-1);
+    if(url.pathname.startsWith('/file/')) {
+      mediaRequests.push(url.pathname);
+      assert.equal(url.pathname,'/file/bot123:synthetic/photos/synthetic.png');
+      return new Response(png,{headers:{'Content-Type':'image/png'}});
+    }
+    if(method==='sendPhoto'||method==='sendDocument') {
+      mediaRequests.push(method);
+      const field=method==='sendPhoto'?'photo':'document';
+      const form=await request.formData();
+      const file=form.get(field);
+      assert.equal(form.get('chat_id'),'456');assert.equal(form.get('caption'),'Synthetic caption');
+      assert.deepEqual(JSON.parse(form.get('reply_parameters')),{message_id:20,allow_sending_without_reply:false});
+      assert.equal(file.name,'synthetic report.png');assert.deepEqual(Buffer.from(await file.arrayBuffer()),png);
+      return Response.json({ok:true,result:{...sent(undefined),caption:'Synthetic caption',reply_to_message:{message_id:20},
+        [field]:field==='photo'?[photo]:{file_id:'synthetic_document'}}});
+    }
+    const body=await request.json();
     if(method==='getMe') return Response.json({ok:true,result:bot});
+    if(method==='getFile') {
+      mediaRequests.push(method);
+      assert.equal(body.file_id,photo.file_id);
+      return Response.json({ok:true,result:{file_id:photo.file_id,file_unique_id:'synthetic_unique',file_path:'photos/synthetic.png'}});
+    }
     assert.equal(body.chat_id,456);
     if(method==='sendChatAction') {assert.ok(callbacks>0);assert.equal(body.action,'typing');typing++;return Response.json({ok:true,result:true});}
     if(method==='sendMessage') {
@@ -64,8 +94,9 @@ try {
   }
   await rpc('tools/list',{},'other');await rpc('tools/list',{},'');
   assert.ok((await rpc('server/discover')).supportedVersions.includes('2026-07-28'));
-  assert.equal((await rpc('tools/list')).tools.length,5);assert.equal((await rpc('events/list')).events.length,2);
-  async function tool(name,args={}) {const result=await rpc('tools/call',{name,arguments:args});assert.ok(!result.isError,JSON.stringify(result));return result.structuredContent;}
+  assert.equal((await rpc('tools/list')).tools.length,8);assert.equal((await rpc('events/list')).events.length,2);
+  async function tool(name,args={}) {const result=await rpc('tools/call',{name,arguments:args});assert.ok(!result.isError,
+    `${name}: ${JSON.stringify(result)}. Media requests: ${mediaRequests.join(', ')}`);return result.structuredContent;}
   assert.equal((await tool('telegram_get_connection_info')).bot_id,'123');
   const message=await tool('telegram_send_message',{text:'Synthetic outbound'});
   await tool('telegram_edit_message',{message_reference:message.message_reference,text:'Synthetic edited'});
@@ -108,6 +139,21 @@ try {
     const end=Date.now()+2000;
     while(callbacks===before&&Date.now()<end) await pause(10);
     assert.equal(callbacks,before+1);await pause(50);assert.equal(typing,1);
+    const {text:messageText,...envelope}=update.message;
+    assert.equal((await ingress({update_id:12,message:{...envelope,photo:[photo]}})).status,200);
+    const imageDeadline=Date.now()+2000;
+    while(!imageReference&&Date.now()<imageDeadline) await pause(10);
+    assert.ok(imageReference);
+    const imageResult=await rpc('tools/call',{name:'telegram_read_image',arguments:{image_reference:imageReference}});
+    assert.deepEqual(imageResult.content,[{type:'image',mimeType:'image/png',data:png.toString('base64')}],
+      `Image download requests: ${mediaRequests.join(', ')}`);
+    const mediaArgs={file:{download_url:'https://files.oaiusercontent.com/synthetic',file_id:'file_synthetic',file_name:'synthetic report.png'},
+      caption:'Synthetic caption',reply_to_message_id:20};
+    for (const name of ['telegram_send_photo','telegram_send_file']) {
+      const sentMedia=await tool(name,mediaArgs);
+      assert.equal(sentMedia.reply_to_message_id,20);
+      await tool('telegram_delete_message',{message_reference:sentMedia.message_reference});
+    }
     const refresh=await rpc('events/subscribe',params);assert.equal(refresh.id,sub.id);
     await rpc('events/unsubscribe',{name:editParams.name,arguments:{},delivery:{mode:'webhook',url:params.delivery.url}});
   }

@@ -17,7 +17,7 @@ export async function receiveTelegram(request:Request,env:Env,acceptedAt=Date.no
   // Construct with configured bot info: neither this nor normalization calls getMe.
   const bot=createBot(env);
   let event:TelegramEvent|null;
-  try {event=normalize(value,env);}
+  try {event=normalize(value,env,acceptedAt);}
   catch {return Response.json({error:'invalid_update'},{status:400});}
   if(!event) return new Response('OK');
   requireConfig(env,['DB','OWNER_USER_ID','SUBSCRIPTION_ENCRYPTION_KEY','CALLBACK_ALLOWED_ORIGINS']);
