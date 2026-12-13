@@ -13,8 +13,9 @@ import { captionSchema, chatGptFileUrl, detectedImageMime, downloadBytes, downlo
   readFileChunk, readFileSchema, readImageSchema } from './media';
 import { documentUpload } from './document-upload';
 import { markResponse } from './response-status';
-import { chatIdSchema, issueTopicReference, readTopicReference, topicFields, topicGroup, topicIdSchema,
+import { chatIdSchema, GENERAL_TOPIC_ID, issueTopicReference, readTopicReference, telegramThread, topicFields, topicGroup, topicIdSchema,
   type Destination, type Topic } from './topic';
+import { forgetTopicMessage, rememberTopicMessage } from './topic-context';
 
 // Telegram counts Unicode characters, not UTF-16 code units. Reject unpaired
 // surrogates, whose replacement during transport would change supplied text.
@@ -42,7 +43,7 @@ export const toolNames=['telegram_get_connection_info','telegram_send_message','
   'telegram_set_reaction','telegram_read_image','telegram_read_file','telegram_send_photo','telegram_send_file','telegram_manage_topic'] as const;
 const confirmedMessage=z.object({message_id:messageId,date:z.number().int().positive().max(253402300799),
   from:z.object({id:numericId,is_bot:z.literal(true)}),chat:z.object({id:z.number().int().safe(),type:z.enum(['private','supergroup'])}),
-  message_thread_id:topicIdSchema.optional(),
+  message_thread_id:topicIdSchema.optional(),is_topic_message:z.boolean().optional(),
   text:z.string().optional(),photo:z.array(z.object({file_id:z.string()})).min(1).optional(),
   document:z.object({file_id:z.string()}).optional(),caption:z.string().optional(),
   reply_to_message:z.object({message_id:messageId}).optional(),quote:z.object({text:z.string()}).optional()});
@@ -83,9 +84,11 @@ export class TelegramService {
     delivery:'Bounded request waitUntil; no replay. Callback receipt is not Dot completion.'}; }
   private confirmed(raw:unknown,destination:Destination,target?:number) {
     const parsed=confirmedMessage.safeParse(raw), {botId}=binding(this.env);
+    const sameTopic=destination.topicId===GENERAL_TOPIC_ID?!!parsed.success&&!parsed.data.is_topic_message:
+      parsed.success&&parsed.data.message_thread_id===destination.topicId;
     if(!parsed.success || String(parsed.data.from.id)!==botId || String(parsed.data.chat.id)!==destination.chatId ||
       parsed.data.chat.type!==(destination.topicId===undefined?'private':'supergroup') ||
-      parsed.data.message_thread_id!==destination.topicId ||
+      !sameTopic ||
       (target!==undefined && parsed.data.message_id!==target)) throw new Failure('ambiguous_write');
     return parsed.data;
   }
@@ -98,7 +101,7 @@ export class TelegramService {
       ...(destination.topicId===undefined?{}:{topic_id:destination.topicId}),
       message_reference:issueReference(this.env,principal,message.message_id,sentAt,destination)};
   }
-  private destination(input:{topic_reference?:string;reply_to_message_id?:number},principal:string):Destination {
+  private destination(input:{topic_reference?:string;reply_to_message_id?:number},principal:string):Destination & {messageId?:number} {
     const {ownerId}=binding(this.env);
     if(!input.topic_reference) return {chatId:ownerId};
     const topic=readTopicReference(this.env,principal,input.topic_reference);
@@ -110,13 +113,15 @@ export class TelegramService {
     if(principal!==this.env.OWNER_USER_ID) throw new Failure('unauthorized');
     encryptionKey(this.env); // Detect invalid signing configuration before sending.
     const target=this.destination(input,principal);
+    const replyTo=input.reply_to_message_id??target.messageId;
     await this.identity();
     const raw=await this.call(()=>this.bot.api.sendMessage(Number(target.chatId),input.text,
-      {message_thread_id:target.topicId,reply_parameters:replyParameters(input),reply_markup:markup}),true);
+      {message_thread_id:telegramThread(target),reply_parameters:replyParameters({...input,reply_to_message_id:replyTo}),reply_markup:markup}),true);
     const message=this.confirmed(raw,target);
     if(message.text!==input.text) throw new Failure('ambiguous_write');
-    const result=this.sentResult(message,principal,target,input.reply_to_message_id,input.quote?.text);
-    await markResponse(this.env,input.reply_to_message_id,target);
+    const result=this.sentResult(message,principal,target,replyTo,input.quote?.text);
+    await markResponse(this.env,replyTo,target);
+    if(!markup) await this.rememberReply(target,message.message_id,input.text,message.date*1000);
     return result;
   }
   private async telegramFile(reference:string,principal:string,max:number,topic?:Topic) {
@@ -158,13 +163,15 @@ export class TelegramService {
     encryptionKey(this.env);
     const url=chatGptFileUrl(input.file.download_url);
     const target=this.destination(input,principal);
+    const replyTo=input.reply_to_message_id??target.messageId;
     await this.identity();
     const name=input.file.file_name?.replace(/[\\/"\x00-\x1f\x7f]/g,'_').trim();
     const filename=name && name!=='.' && name!=='..'?name:undefined;
     const fields:Record<string,string>={chat_id:target.chatId};
-    if(target.topicId!==undefined) fields.message_thread_id=String(target.topicId);
+    const thread=telegramThread(target);
+    if(thread!==undefined) fields.message_thread_id=String(thread);
     if(input.caption!==undefined) fields.caption=input.caption;
-    const reply=replyParameters(input);
+    const reply=replyParameters({...input,reply_to_message_id:replyTo});
     if(reply) fields.reply_parameters=JSON.stringify(reply);
     let upload:ReturnType<typeof documentUpload>|undefined;
     let request:RequestInit;
@@ -193,15 +200,18 @@ export class TelegramService {
     if(!result.ok) throw telegramFailure(result.error_code,true,result.parameters?.retry_after);
     const message=this.confirmed(result.result,target);
     if(!message[kind] || (message.caption??'')!==(input.caption??'')) throw new Failure('ambiguous_write');
-    const sent=this.sentResult(message,principal,target,input.reply_to_message_id,input.quote?.text);
-    await markResponse(this.env,input.reply_to_message_id,target);
+    const sent=this.sentResult(message,principal,target,replyTo,input.quote?.text);
+    await markResponse(this.env,replyTo,target);
+    await this.rememberReply(target,message.message_id,input.caption||'[Telegram attachment]',message.date*1000);
     return sent;
   }
   async edit(value:unknown,principal:string) {
     const input=editSchema.parse(value), ref=readReference(this.env,principal,input.message_reference);
     await this.identity();
     const raw=await this.call(()=>this.bot.api.editMessageText(Number(ref.chat_id),ref.message_id,input.text),true);
-    if(this.confirmed(raw,{chatId:ref.chat_id,topicId:ref.topic_id},ref.message_id).text!==input.text) throw new Failure('ambiguous_write');
+    const target={chatId:ref.chat_id,topicId:ref.topic_id};
+    if(this.confirmed(raw,target,ref.message_id).text!==input.text) throw new Failure('ambiguous_write');
+    await this.rememberReply(target,ref.message_id,input.text,Date.now());
     return {message_id:ref.message_id,chat_id:ref.chat_id,confirmed:true as const};
   }
   async delete(value:unknown,principal:string) {
@@ -209,6 +219,7 @@ export class TelegramService {
     await this.identity();
     const result=await this.call(()=>this.bot.api.deleteMessage(Number(ref.chat_id),ref.message_id),true);
     if(result!==true) throw new Failure('ambiguous_write');
+    await forgetTopicMessage(this.env,{chatId:ref.chat_id,topicId:ref.topic_id},ref.message_id).catch(()=>{});
     return {message_id:ref.message_id,chat_id:ref.chat_id,confirmed:true as const};
   }
   async reaction(value:unknown) {
@@ -223,7 +234,7 @@ export class TelegramService {
     await this.identity();
     const {ownerId}=binding(this.env);
     await this.call(()=>this.bot.api.sendChatAction(Number(target?.chatId??ownerId),'typing',
-      {message_thread_id:target?.topicId}),true);
+      {message_thread_id:target?telegramThread(target):undefined}),true);
   }
   async manageTopic(value:unknown,principal:string) {
     const input=manageTopicSchema.parse(value);
@@ -244,14 +255,20 @@ export class TelegramService {
     } else {
       target=readTopicReference(this.env,principal,input.topic_reference!);
       const chatId=Number(target.chatId);
-      const result=await this.call(()=>input.action==='rename'?this.bot.api.editForumTopic(chatId,target.topicId,{name:input.name}):
-        input.action==='close'?this.bot.api.closeForumTopic(chatId,target.topicId):this.bot.api.reopenForumTopic(chatId,target.topicId),true);
+      const general=target.topicId===GENERAL_TOPIC_ID;
+      const result=await this.call(()=>input.action==='rename'?
+        (general?this.bot.api.editGeneralForumTopic(chatId,input.name!):this.bot.api.editForumTopic(chatId,target.topicId,{name:input.name})):
+        input.action==='close'?(general?this.bot.api.closeGeneralForumTopic(chatId):this.bot.api.closeForumTopic(chatId,target.topicId)):
+          (general?this.bot.api.reopenGeneralForumTopic(chatId):this.bot.api.reopenForumTopic(chatId,target.topicId)),true);
       if(result!==true) throw new Failure('ambiguous_write');
     }
     return {chat_id:target.chatId,topic_id:target.topicId,topic_reference:issueTopicReference(this.env,target),confirmed:true as const};
   }
   async acknowledgeRetry(callbackId:string) {
     await this.call(()=>this.bot.api.answerCallbackQuery(callbackId),true);
+  }
+  private async rememberReply(target:Destination,id:number,text:string,at:number) {
+    await rememberTopicMessage(this.env,target,id,{role:'bot',text},at).catch(()=>{});
   }
 }
 const pathIsText=(url:string)=>/\.(?:txt|csv|tsv|md|log|json|xml)$/i.test(url);

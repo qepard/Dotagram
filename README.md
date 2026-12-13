@@ -23,9 +23,9 @@ After ChatGPT accepts a new message, Dotagram refreshes the Telegram typing indi
 
 ### Telegram forum topics
 
-Set `TELEGRAM_TOPIC_CHAT_ID` to one Telegram forum supergroup ID (the negative `-100…` form). Add the bot itself to that group and grant it the **Manage Topics** administrator permission. Subscribe to created or edited messages with `{"topic_id":123}` in a dedicated automation for that topic. Empty arguments still select the private DM. Dotagram accepts forum input only from the verified owner and never includes a quoted reply from another thread.
+Set `TELEGRAM_TOPIC_CHAT_ID` to one Telegram forum supergroup ID (the negative `-100…` form). Add the bot itself to that group and grant it the **Manage Topics** administrator permission. Existing message subscriptions with `{}` receive private DMs and every topic, including General. A dedicated `{"topic_id":123}` subscription takes precedence for that topic. Use `{"dm_only":true}` for private messages only. Dotagram accepts forum input only from the verified owner and never includes a quoted reply from another thread.
 
-Use the current event's signed `topic_reference` when reading an attachment, sending a message, or managing a topic. It binds the operation to the configured supergroup and one topic. `telegram_manage_topic` creates, renames, closes, and reopens topics. The creation result provides its topic ID and signed reference. ChatGPT controls the automation's conversation and memory outside Dotagram.
+Use the current event's signed `topic_reference` when reading an attachment, sending a message, or managing a topic. It binds the operation to one topic; sending with an event reference defaults to a reply to the source message. Each event includes up to twelve earlier text excerpts from its own topic. Dotagram encrypts the excerpts, keeps them available for 24 hours, and never stores attachment bytes. `telegram_manage_topic` creates, renames, closes, and reopens topics. ChatGPT controls the automation's conversation and memory outside Dotagram.
 
 To further expand your Dot's messaging capabilities, check out [SlackDot](https://github.com/evansumarosenberg/SlackDot), a companion project that provides a similar bridge for multiple Slack workspaces.
 
@@ -53,4 +53,4 @@ Each installation connects one Telegram bot, one verified human owner, and one c
 
 ## Privacy and Data Retention
 
-Each Dotagram installation stores event subscriptions and privacy-preserving records in the database attached to the owner's ChatGPT Site. These opaque records suppress event delivery for 25 hours. This allows a one-hour margin beyond Telegram's 24-hour limit for pending updates. Dotagram removes expired records on subsequent activity and retains no message content, attachment bytes, or delivery history.
+Each Dotagram installation stores event subscriptions and privacy-preserving records in the database attached to the owner's ChatGPT Site. These opaque records suppress event delivery for 25 hours. Dotagram removes expired records on subsequent activity. Private messages, attachment bytes, and delivery history are not retained. If a forum is configured, encrypted topic excerpts provide its short-term context.
