@@ -38,7 +38,7 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
       await gate;assert.ok(ack);
       if(scenario==='timeout'||scenario==='interrupt') {await pause(8000);return new Response(null,{status:503});}
       if(scenario==='fanout') {inflight++;maxInflight=Math.max(maxInflight,inflight);await pause(100);inflight--;}
-      const status=scenario==='permanent'?410:scenario==='rate-limit'?429:['exhaustion','notice-failure'].includes(scenario)?503:scenario==='retry'&&callbacks===1?503:204;
+      const status=scenario==='permanent'?410:scenario==='rate-limit'?429:['exhaustion','notice-failure'].includes(scenario)?429:scenario==='retry'&&callbacks===1?429:204;
       return new Response(null,{status,headers:scenario==='rate-limit'?{'retry-after':'60'}:{}});
     }
     if(url.origin==='https://files.oaiusercontent.com') return new Response(png,{headers:{'Content-Type':'image/png','Content-Length':String(png.length)}});
@@ -71,11 +71,13 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
     assert.equal(body.chat_id,456);
     if(method==='sendChatAction') {assert.ok(callbacks>0);assert.equal(body.action,'typing');typing++;return Response.json({ok:true,result:true});}
     if(method==='sendMessage') {
-      if(body.text.includes("couldn't confirm")) {notices++;assert.equal(body.reply_parameters.message_id,20);
+      if(body.text.includes("couldn't confirm") || body.text.includes("Повторить")) {notices++;assert.equal(body.reply_parameters.message_id,20);
+        if(body.text.includes("Повторить")) assert.equal(body.reply_markup.inline_keyboard[0][0].text,'Повторить');
+        else assert.equal(body.reply_markup,undefined);
         if(scenario==='notice-failure') return Response.json({ok:false,error_code:403,description:'blocked'});}
       const reply=body.reply_parameters;
       if(reply?.quote) {
-        assert.deepEqual(reply,{message_id:20,allow_sending_without_reply:false,
+        assert.deepEqual(reply,{message_id:21,allow_sending_without_reply:false,
           quote:'owner',quote_position:10,quote_entities:[{type:'bold',offset:0,length:5}]});
       }
       return Response.json({ok:true,result:{...sent(body.text),...(reply?{reply_to_message:{message_id:reply.message_id}}:{}),
@@ -110,9 +112,9 @@ try {
     `${name}: ${JSON.stringify(result)}. Media requests: ${mediaRequests.join(', ')}`);return result.structuredContent;}
   assert.equal((await tool('telegram_get_connection_info')).bot_id,'123');
   const message=await tool('telegram_send_message',{text:'Synthetic outbound'});
-  const quoted=await tool('telegram_send_message',{text:'Synthetic quote reply',reply_to_message_id:20,
+  const quoted=await tool('telegram_send_message',{text:'Synthetic quote reply',reply_to_message_id:21,
     quote:{text:'owner',position:10,entities:[{type:'bold',offset:0,length:5}]}});
-  assert.equal(quoted.reply_to_message_id,20);
+  assert.equal(quoted.reply_to_message_id,21);
   await tool('telegram_edit_message',{message_reference:message.message_reference,text:'Synthetic edited'});
   await tool('telegram_delete_message',{message_reference:message.message_reference});
   await tool('telegram_set_reaction',{message_id:20,emoji:'👀'});await tool('telegram_set_reaction',{message_id:20,emoji:null});

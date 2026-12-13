@@ -12,6 +12,8 @@ Replies with a selected fragment include the quote text and its UTF-16 position 
 
 Subscribe separately to `telegram.message.reaction_changed` with `{}` to receive silent feedback. It includes the target message ID and both reaction sets, so an empty current set means the owner removed the reaction. Instruct that automation to use reactions as context and never send a Telegram reply to a reaction. Delivery depends on Telegram emitting the update for the chat.
 
+After ChatGPT accepts a new message, Dotagram refreshes the Telegram typing indicator within the Worker's 25-second window and stops refreshing once a reply to that message is confirmed. A confirmed rejection offers a signed **Повторить** button in the original conversation. An unconfirmed delivery produces a notice without automatic resubmission. ChatGPT's webhook acknowledges receipt and provides no notification when an accepted run later stops or fails.
+
 ### Photos and files
 
 - Send a Telegram photo or a JPEG, PNG, or WebP image document in the bot's private chat. The event carries its caption, if any, and a 24-hour signed reference that the Dot opens with `telegram_read_image`. Dotagram selects the largest Telegram photo rendition reported within the 2 MiB limit.

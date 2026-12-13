@@ -5,13 +5,14 @@ import { binding, numericId, decimalId } from './config';
 import { issueImageReference, telegramFileId, imageReference } from './image-reference';
 import { imageMime, MAX_IMAGE_BYTES, mimeType } from './media';
 import { eventQuote, normalizeQuote } from './quote';
+import { verifiedRetry } from './retry';
 
 export const messageId=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const updateId=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const unixTime=z.number().int().positive().max(253402300799);
 export const filterSchema=z.object({}).strict();
 export const eventNames=['telegram.message.created','telegram.message.updated','telegram.message.reaction_changed'] as const;
-export const telegramUpdateTypes=['message','edited_message','message_reaction'] as const;
+export const telegramUpdateTypes=['message','edited_message','message_reaction','callback_query'] as const;
 const reactionType=z.discriminatedUnion('type',[
   z.object({type:z.literal('emoji'),emoji:z.string().min(1).max(64)}),
   z.object({type:z.literal('custom_emoji'),custom_emoji_id:z.string().regex(/^[0-9]{1,32}$/)}),
@@ -36,7 +37,7 @@ export const eventDefinitions=()=>eventNames.map((name,index)=>({name,
   delivery:['webhook'],inputSchema:z.toJSONSchema(filterSchema),
   payloadSchema:z.toJSONSchema(eventDetails[index].schema)}));
 export type TelegramEvent={eventId:string;name:typeof eventNames[number];timestamp:string;
-  data:z.infer<typeof payloadSchema> & {edit_date?:string};cursor:null};
+  data:z.infer<typeof payloadSchema> & {edit_date?:string};cursor:null;retry_ack?:string};
 
 // Upstream objects deliberately strip unknown fields. Only MCP inputs are strict.
 const upstreamFile=z.object({file_id:telegramFileId,file_size:z.number().int().nonnegative().optional()});
@@ -56,11 +57,27 @@ const upstreamReaction=z.object({
   user:z.object({id:numericId,is_bot:z.boolean()}).optional(),actor_chat:z.unknown().optional(),
   old_reaction:z.array(reactionType).max(64),new_reaction:z.array(reactionType).max(64),
 });
+const upstreamRetry=z.object({
+  id:z.string().min(1).max(128),data:z.string().max(64).optional(),
+  from:z.object({id:numericId,is_bot:z.boolean()}),
+  message:z.object({message_id:messageId,chat:z.object({type:z.string(),id:z.number().int().safe()}),
+    from:z.object({id:numericId,is_bot:z.boolean()}).optional(),reply_to_message:upstreamMessage.optional()}).optional(),
+});
 const updateSchema=z.object({update_id:updateId,message:upstreamMessage.optional(),edited_message:upstreamMessage.optional(),
-  message_reaction:upstreamReaction.optional()});
+  message_reaction:upstreamReaction.optional(),callback_query:upstreamRetry.optional()});
 export function normalize(value:unknown,env:Env,now=Date.now()):TelegramEvent|null {
   const update=updateSchema.parse(value);
-  if([update.message,update.edited_message,update.message_reaction].filter(Boolean).length>1) throw new Error('invalid_update');
+  if([update.message,update.edited_message,update.message_reaction,update.callback_query].filter(Boolean).length>1) throw new Error('invalid_update');
+  if(update.callback_query) {
+    const clicked=update.callback_query, notice=clicked.message, original=notice?.reply_to_message;
+    const {botId,ownerId}=binding(env);
+    if(!original||!clicked.data||notice.chat.type!=='private'||String(notice.chat.id)!==ownerId||
+      !notice.from?.is_bot||String(notice.from.id)!==botId||clicked.from.is_bot||String(clicked.from.id)!==ownerId||
+      !verifiedRetry(env,clicked.data,original.message_id)) return null;
+    const event=normalize({update_id:update.update_id,...(original.edit_date?{edited_message:original}:{message:original})},env,now);
+    return event?{...event,eventId:`evt_${hash(JSON.stringify(['telegram-manual-retry-v1',botId,notice.message_id]))}`,
+      retry_ack:clicked.id}:null;
+  }
   const reaction=update.message_reaction;
   if(reaction) {
     const {ownerId,botId}=binding(env);

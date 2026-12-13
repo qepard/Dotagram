@@ -4,6 +4,7 @@ import { cleanup, type Subscription } from '../storage';
 import { TelegramService } from '../telegram/service';
 import { binding } from '../telegram/config';
 import { typing, failureReply } from '../telegram/feedback';
+import { responseWasSent } from '../telegram/response-status';
 import { matchesEvent, type TelegramEvent } from '../telegram/normalize';
 import { CallbackClient } from './callback';
 import { claimDelivery, finishDelivery, ownsClaim, type Claim } from './dedup';
@@ -12,12 +13,12 @@ import { DELIVERY_MS, NOTICE_MS, MAX_ATTEMPTS, MIN_ATTEMPT_MS, TELEGRAM_CALL_MS,
 export interface DeliveryDependencies {
   access?: (deadline:number)=>Promise<void>;
   callbacks?: CallbackClient;
-  notice?: (event:TelegramEvent,text:string,deadline:number)=>Promise<unknown>;
+  notice?: (event:TelegramEvent,text:string,deadline:number,retry:boolean)=>Promise<unknown>;
   processing?: (deadline:number)=>Promise<void>;
   clock?: ()=>number;
   sleep?: (ms:number)=>Promise<void>;
 }
-interface Outcome { id:string; state:'delivered'|'failed'|'cancelled'|'suppressed'; attempts:number }
+interface Outcome { id:string; state:'delivered'|'failed'|'uncertain'|'cancelled'|'suppressed'; attempts:number }
 const installationRevoked = ['installation_revoked','installation_mismatch'];
 const category = (e:unknown) => e instanceof Failure ? e.category : 'delivery_failed';
 
@@ -39,7 +40,9 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   const rows=await env.DB.prepare(`SELECT id FROM subscriptions WHERE owner=? AND active=1 AND expires_at>?
     AND created_at<=? AND name=? AND bot_id=? AND telegram_owner=? ORDER BY id`)
     .bind(env.OWNER_USER_ID,clock(),acceptedAt,event.name,botId,ownerId).all<{id:string}>();
-  const payload=JSON.stringify(event);
+  const {retry_ack,...webhookEvent}=event;
+  if(retry_ack) await new TelegramService(env,noticeDeadline).acknowledgeRetry(retry_ack).catch(()=>{});
+  const payload=JSON.stringify(webhookEvent);
   const current=(id:string)=>env.DB.prepare('SELECT * FROM subscriptions WHERE id=?').bind(id).first<Subscription>();
   const active=(sub:Subscription|null)=>{
     if(!sub?.active || sub.bot_id!==botId || sub.telegram_owner!==ownerId || sub.owner!==env.OWNER_USER_ID || sub.created_at>acceptedAt || sub.expires_at<=clock() || !sub.secret) return false;
@@ -60,6 +63,7 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
       if(!await ownsClaim(env,claim,clock())) return result('suppressed');
       attempts++;
       let requestedDelay=0;
+      let submitted=false;
       try {
         try { await access(deadline); }
         catch(e) {
@@ -77,6 +81,7 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
           ? await decrypt(sub!.previous_secret,env.SUBSCRIPTION_ENCRYPTION_KEY,sub!.id) : undefined;
         if(clock()>=deadline) throw new Failure('execution_deadline');
         if(!await ownsClaim(env,claim,clock())) return result('suppressed');
+        submitted=true;
         const response=await callbacks.post(sub!.callback,secret,sub!.id,event.eventId,payload,clock(),deadline,
           (sub!.previous_secret_expires_at??0)>clock()?previousSecret:undefined);
         requestedDelay=retryDelay(response.headers.get('retry-after'),clock());
@@ -87,16 +92,23 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
           if(!processing && event.name==='telegram.message.created' && clock()<noticeDeadline) {
             const update=deps.processing??(end=>typing(env,end));
             processing=(async()=>{
-              try {await update(Math.min(noticeDeadline,clock()+TELEGRAM_CALL_MS));}
-              catch { /* Typing failure never causes callback redelivery. */ }
+              do {
+                if(await responseWasSent(env,event.data.message_id,clock())) break;
+                try {await update(Math.min(noticeDeadline,clock()+TELEGRAM_CALL_MS));}
+                catch { break; }
+                if(deps.processing||clock()+4000>=noticeDeadline) break;
+                await sleep(4000);
+              } while(clock()<noticeDeadline);
             })();
           }
           return result('delivered');
         }
+        if(status===408||status>=500) return result('uncertain');
         if(status>=400&&status<500&&status!==429&&status!==408) return result('failed');
       } catch(e) {
         const reason=category(e);
         if(reason.startsWith('callback_destination')||['callback_policy_unconfigured','callback_redirect_blocked','payload_too_large'].includes(reason)) return result('failed');
+        if(submitted) return result('uncertain');
         if(e instanceof Failure) requestedDelay=(e.retryAfter??0)*1000;
       }
       if(attempts>=MAX_ATTEMPTS) return result('failed');
@@ -117,7 +129,7 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
       outcomes.push(outcome);
       // Keep this outside the callback retry loop. A failed success-record write
       // leaves an expiring claim, never an immediate duplicate callback.
-      try {await finishDelivery(env,claim,outcome.state==='delivered'?'delivered':'failed',clock());}
+      try {await finishDelivery(env,claim,outcome.state==='delivered'||outcome.state==='uncertain'?'delivered':'failed',clock());}
       catch { /* A later ingress may reclaim; callback acceptance remains true. */ }
     }
   }
@@ -129,17 +141,19 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   const processed=outcomes.length;
   if(event.name==='telegram.message.reaction_changed') return {processed};
   if(clock()>=noticeDeadline || outcomes.some(result=>result.state==='delivered'||result.state==='suppressed')) return {processed};
-  const failed=outcomes.filter(result=>result.state==='failed' && result.attempts>0);
+  const failed=outcomes.filter(result=>(result.state==='failed'||result.state==='uncertain') && result.attempts>0);
   if(!failed.length) return {processed};
   // An unsubscribe/expiry observed after fanout is an intentional cancellation.
   let eligible=false;
   for(const result of failed) if(active(await current(result.id))) {eligible=true;break;}
   if(!eligible || clock()>=noticeDeadline) return {processed};
   const attempts=Math.max(...failed.map(result=>result.attempts));
-  const text=`Dotagram couldn't confirm delivery to ChatGPT${attempts>1?' after several attempts':''}. No further automatic attempts will be made by this delivery run.`;
-  const send=deps.notice??((message,body,end)=>failureReply(env,message,body,end));
+  const retry=failed.every(result=>result.state==='failed');
+  const text=retry?'ChatGPT отклонил запуск. Нажмите «Повторить», чтобы отправить исходное сообщение ещё раз.':
+    `Dotagram couldn't confirm delivery to ChatGPT${attempts>1?' after several attempts':''}. The request was not resent.`;
+  const send=deps.notice??((message,body,end,canRetry)=>failureReply(env,message,body,end,canRetry));
   try {
-    await send(event,text,Math.min(noticeDeadline,clock()+NOTICE_MS));
+    await send(event,text,Math.min(noticeDeadline,clock()+NOTICE_MS),retry);
   } catch { /* One best-effort notice; never retry an uncertain Telegram write. */ }
   return {processed};
 }

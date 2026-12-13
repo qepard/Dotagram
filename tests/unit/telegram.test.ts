@@ -4,10 +4,22 @@ import {normalize} from '../../lib/telegram/normalize';
 import {receiveTelegram} from '../../lib/telegram/receiver';
 import {TelegramService,textSchema} from '../../lib/telegram/service';
 import {readReference} from '../../lib/telegram/message-reference';
+import {retryButton} from '../../lib/telegram/retry';
 import type {TelegramFetch} from '../../lib/telegram/client';
 import {z} from 'zod';
 const e=env({} as D1Database);
 afterEach(()=>vi.restoreAllMocks());
+it('allows a deliberate retry only from the owner on a signed bot notice',()=>{
+  const {message}=update();
+  const clicked={id:'synthetic_click',data:retryButton(e,message.message_id),from:message.from,message:{
+    message_id:80,chat:message.chat,from:{id:123,is_bot:true},reply_to_message:message,
+  }};
+  const first=normalize({update_id:100,callback_query:clicked},e)!;
+  expect(first).toMatchObject({name:'telegram.message.created',data:{message_id:20,text:message.text},retry_ack:'synthetic_click'});
+  expect(normalize({update_id:101,callback_query:clicked},e)?.eventId).toBe(first.eventId);
+  expect(normalize({update_id:102,callback_query:{...clicked,data:clicked.data+'x'}},e)).toBeNull();
+  expect(normalize({update_id:103,callback_query:{...clicked,from:{id:999,is_bot:false}}},e)).toBeNull();
+});
 it('projects only full text and reply ID; stable IDs distinguish edits without ordering state',()=>{
   const raw={...update(),message:{...update().message,text:'😀'.repeat(4096),reply_to_message:{message_id:12,text:'private nested text'},future_field:'discard',forward_origin:{sender_user:{id:999}}}};
   const event=normalize(raw,e)!;

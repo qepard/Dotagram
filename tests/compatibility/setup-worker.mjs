@@ -28,11 +28,11 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
     else if(method==='getUpdates') {assert.deepEqual(body,{timeout:0,limit:100});result=updates;}
     else if(method==='setWebhook') {
       if(body.url==='') {
-        assert.deepEqual(body,{url:'',allowed_updates:['message','edited_message','message_reaction'],drop_pending_updates:false});
+        assert.deepEqual(body,{url:'',allowed_updates:['message','edited_message','message_reaction','callback_query'],drop_pending_updates:false});
         webhook=absent;
       } else {
-        assert.deepEqual(body,{url:destination,secret_token:'synthetic_secret',allowed_updates:['message','edited_message','message_reaction'],max_connections:1,drop_pending_updates:false});
-        webhook={url:destination,has_custom_certificate:false,max_connections:1,allowed_updates:['message','edited_message','message_reaction']};
+        assert.deepEqual(body,{url:destination,secret_token:'synthetic_secret',allowed_updates:['message','edited_message','message_reaction','callback_query'],max_connections:1,drop_pending_updates:false});
+        webhook={url:destination,has_custom_certificate:false,max_connections:1,allowed_updates:['message','edited_message','message_reaction','callback_query']};
       }
       if(writeTimeout) return Response.json({ok:false,error_code:503,description:'PRIVATE'});
       result=true;
