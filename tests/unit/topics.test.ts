@@ -47,9 +47,12 @@ it('delivers a topic event to only that subscription, even beside a DM subscript
   const s=subscription();
   for(const id of [undefined,42,43]) await subscribe(e,'owner',{...s,arguments:id?{topic_id:id}:{},
     delivery:{...s.delivery,url:`https://receiver.example.com/${id??'dm'}`}},cb,1000,async()=>{});
-  await deliverEvent(e,normalize(incoming(42),e)!,2000,{callbacks:cb,clock:()=>2000,access:async()=>{},processing:async()=>{}});
+  const acknowledge=vi.fn(async()=>{});
+  await deliverEvent(e,normalize(incoming(42),e)!,2000,{callbacks:cb,clock:()=>2000,access:async()=>{},
+    processing:async()=>{},acknowledge});
   expect(post).toHaveBeenCalledOnce();
   expect(post.mock.calls[0][0]).toBe('https://receiver.example.com/42');
+  expect(acknowledge).toHaveBeenCalledExactlyOnceWith({chatId:group,topicId:42},20,expect.any(Number));
 });
 
 it('delivers new topics through an existing default subscription and includes only their previous context',async()=>{
@@ -64,7 +67,8 @@ it('delivers new topics through an existing default subscription and includes on
     cb,1000,async()=>{});
   for(const [topicId,id,text] of [[42,4,'Synthetic context A'],[43,5,'Synthetic context B'],[42,6,'Synthetic context A2']] as const)
     await rememberTopicMessage(e,{chatId:group,topicId},id,{role:'bot',text},1500,1500);
-  await deliverEvent(e,normalize(incoming(42),e)!,2000,{callbacks:cb,clock:()=>2000,access:async()=>{},processing:async()=>{}});
+  await deliverEvent(e,normalize(incoming(42),e)!,2000,{callbacks:cb,clock:()=>2000,access:async()=>{},
+    processing:async()=>{},acknowledge:async()=>{}});
   expect(post).toHaveBeenCalledOnce();
   expect(post.mock.calls[0][0]).toBe(s.delivery.url);
   const topic=JSON.parse(post.mock.calls[0][4]).data.topic;

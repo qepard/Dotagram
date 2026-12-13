@@ -5,7 +5,7 @@ import { TelegramService } from '../telegram/service';
 import { binding } from '../telegram/config';
 import { typing, failureReply } from '../telegram/feedback';
 import { responseWasSent } from '../telegram/response-status';
-import { eventDestination } from '../telegram/topic';
+import { eventDestination, type Destination } from '../telegram/topic';
 import { readTopicContext, rememberTopicMessage } from '../telegram/topic-context';
 import { filterSchema, matchesEvent, type TelegramEvent } from '../telegram/normalize';
 import { CallbackClient } from './callback';
@@ -17,6 +17,7 @@ export interface DeliveryDependencies {
   callbacks?: CallbackClient;
   notice?: (event:TelegramEvent,text:string,deadline:number,retry:boolean)=>Promise<unknown>;
   processing?: (deadline:number)=>Promise<void>;
+  acknowledge?: (target:Destination,id:number,deadline:number)=>Promise<void>;
   clock?: ()=>number;
   sleep?: (ms:number)=>Promise<void>;
 }
@@ -74,6 +75,23 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   let index=0;
   const outcomes:Outcome[]=[];
   let processing:Promise<void>|undefined;
+  let receipt:Promise<void>|undefined;
+
+  async function markReceipt() {
+    const id=event.data.message_id;
+    const key=`telegram-delivery-receipt:${botId}:${destination.chatId}:${id}`;
+    const claim=await claimDelivery(env,key,'telegram-receipt',clock());
+    if(!claim) return;
+    try {
+      // Suppress a second attempt even if Telegram returns an uncertain result.
+      await finishDelivery(env,claim,'delivered',clock());
+      const end=Math.min(noticeDeadline,clock()+TELEGRAM_CALL_MS);
+      if(clock()>=end) return;
+      const acknowledge=deps.acknowledge??((target,messageId,deadline)=>
+        new TelegramService(env,deadline).acknowledgeDelivery(target,messageId));
+      await acknowledge(destination,id,end);
+    } catch { /* A missing reaction must not affect callback delivery. */ }
+  }
 
   async function run(id:string,claim:Claim):Promise<Outcome> {
     let attempts=0;
@@ -111,6 +129,9 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
         // A body cleanup failure must not turn confirmed acceptance into a retry.
         try { void response.body?.cancel().catch(()=>{}); } catch { /* Status is already known. */ }
         if(response.ok) {
+          if(!receipt && event.name==='telegram.message.created' && clock()<noticeDeadline) {
+            receipt=markReceipt().catch(()=>{});
+          }
           if(!processing && event.name==='telegram.message.created' && clock()<noticeDeadline) {
             const update=deps.processing??(end=>typing(env,end,destination));
             processing=(async()=>{
@@ -158,7 +179,7 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   // All callbacks share one deadline and at most four run concurrently. A storage
   // failure loses this invocation; there is deliberately no later recovery job.
   const workers=await Promise.allSettled(Array.from({length:Math.min(4,targets.length)},worker));
-  await processing;
+  await Promise.all([processing,receipt]);
   if(workers.some(result=>result.status==='rejected')) throw new Failure('delivery_storage_failed');
   const processed=outcomes.length;
   if(event.name==='telegram.message.reaction_changed') return {processed};

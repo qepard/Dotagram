@@ -18,6 +18,7 @@ let callbacks=0,typing=0,notices=0,verified=0,ack=false,inflight=0,maxInflight=0
 let imageReference;
 let fileReference;
 const receivedTopics=[];
+const receipts=[];
 const mediaRequests=[];
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==','base64');
 const photo={file_id:'synthetic_photo',width:1,height:1};
@@ -84,6 +85,11 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
       assert.equal(body.file_id,photo.file_id);
       return Response.json({ok:true,result:{file_id:photo.file_id,file_unique_id:'synthetic_unique',file_path:'photos/synthetic.png'}});
     }
+    if(method==='setMessageReaction'&&body.reaction?.[0]?.emoji==='👀') {
+      assert.ok(ack&&callbacks>0);
+      receipts.push({chat:body.chat_id,message:body.message_id});
+      return Response.json({ok:true,result:true});
+    }
     if(body.chat_id===forum.id){
       assert.ok([51,52,53].includes(body.message_thread_id));
       if(method==='sendChatAction') return Response.json({ok:true,result:true});
@@ -140,7 +146,7 @@ try {
   assert.equal(quoted.reply_to_message_id,21);
   await tool('telegram_edit_message',{message_reference:message.message_reference,text:'Synthetic edited'});
   await tool('telegram_delete_message',{message_reference:message.message_reference});
-  await tool('telegram_set_reaction',{message_id:20,emoji:'👀'});await tool('telegram_set_reaction',{message_id:20,emoji:null});
+  await tool('telegram_set_reaction',{message_id:20,emoji:'👍'});await tool('telegram_set_reaction',{message_id:20,emoji:null});
   const params={name:'telegram.message.created',arguments:{},ttlMs:null,delivery:{mode:'webhook',url:'https://receiver.example.com/callback',secret}};
   const sub=await rpc('events/subscribe',params);assert.ok(sub.id.startsWith('sub_'));assert.equal(verified,1);
   if(scenario==='fanout') for(let i=1;i<6;i++) await rpc('events/subscribe',{...params,delivery:{...params.delivery,url:`https://receiver.example.com/callback/${i}`}});
@@ -234,6 +240,10 @@ try {
     const ordinaryReply=await tool('telegram_send_message',{text:'Synthetic contextual reply',topic_reference:newTopic.topic_reference});
     assert.equal(ordinaryReply.topic_id,53);
     assert.equal(ordinaryReply.reply_to_message_id,554);
+    const receiptDeadline=Date.now()+2000;
+    while(!receipts.some(r=>r.chat===forum.id&&r.message===554)&&Date.now()<receiptDeadline) await pause(10);
+    assert.ok(receipts.some(r=>r.chat===456&&r.message===20));
+    assert.equal(receipts.filter(r=>r.chat===forum.id&&r.message===554).length,1);
     const refresh=await rpc('events/subscribe',params);assert.equal(refresh.id,sub.id);
     await rpc('events/unsubscribe',{name:editParams.name,arguments:{},delivery:{mode:'webhook',url:params.delivery.url}});
   }
