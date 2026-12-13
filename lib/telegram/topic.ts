@@ -11,6 +11,8 @@ export const topicReferenceSchema = z.string().min(1).max(2048);
 export const topicFields = {topic_reference:topicReferenceSchema.optional()};
 export type Topic = {chatId:string;topicId:number;messageId?:number};
 export type Destination = {chatId:string;topicId?:number};
+export const GENERAL_TOPIC_ID=1;
+export const telegramThread=(target:Destination)=>target.topicId===GENERAL_TOPIC_ID?undefined:target.topicId;
 
 export function topicGroup(env:Env) {
   if(!env.TELEGRAM_TOPIC_CHAT_ID) return undefined;

@@ -6,12 +6,13 @@ import { issueImageReference, telegramFileId, imageReference } from './image-ref
 import { imageMime, MAX_IMAGE_BYTES, mimeType } from './media';
 import { eventQuote, normalizeQuote } from './quote';
 import { verifiedRetry } from './retry';
-import { chatIdSchema, issueTopicReference, topicGroup, topicIdSchema, topicReferenceSchema } from './topic';
+import { chatIdSchema, GENERAL_TOPIC_ID, issueTopicReference, topicGroup, topicIdSchema, topicReferenceSchema } from './topic';
 
 export const messageId=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const updateId=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const unixTime=z.number().int().positive().max(253402300799);
-export const filterSchema=z.object({topic_id:topicIdSchema.optional()}).strict();
+export const filterSchema=z.object({topic_id:topicIdSchema.optional(),dm_only:z.literal(true).optional()}).strict()
+  .refine(filter=>!(filter.topic_id!==undefined&&filter.dm_only));
 export const eventNames=['telegram.message.created','telegram.message.updated','telegram.message.reaction_changed'] as const;
 export const telegramUpdateTypes=['message','edited_message','message_reaction','callback_query'] as const;
 const reactionType=z.discriminatedUnion('type',[
@@ -24,14 +25,16 @@ const common={bot_id:decimalId,chat_id:chatIdSchema,sender_user_id:decimalId,mes
   text:z.string(),image:z.object({image_reference:imageReference}).strict().optional(),
   file:z.object({file_reference:imageReference,file_name:z.string(),mime_type:mimeType,size_bytes:z.number().int().nonnegative().optional()}).strict().optional(),
   message_date:z.iso.datetime(),reply_to_message_id:messageId.nullable(),quote:eventQuote.optional(),
-  topic:z.object({topic_id:topicIdSchema,topic_reference:topicReferenceSchema}).strict().optional(),
+  topic:z.object({topic_id:topicIdSchema,topic_reference:topicReferenceSchema,
+    context:z.array(z.object({role:z.enum(['owner','bot']),text:z.string(),message_id:messageId}).strict()).optional(),
+  }).strict().optional(),
   reaction:reactionPayload.optional()};
 export const payloadSchema=z.object(common).strict();
 export const updatedPayloadSchema=z.object({...common,edit_date:z.iso.datetime()}).strict();
 export const reactionEventSchema=payloadSchema.extend({text:z.literal(''),reply_to_message_id:z.null(),reaction:reactionPayload});
 const eventDetails=[
-  {description:'New owner DM text, image, or document. Open image.image_reference with telegram_read_image or file.file_reference with telegram_read_file.',schema:payloadSchema},
-  {description:'Current edited owner DM text, image, or document and caption.',schema:updatedPayloadSchema},
+  {description:'New Telegram message from the owner. For a forum message, use only topic.context for earlier Telegram turns and pass topic.topic_reference to replies and attachment tools.',schema:payloadSchema},
+  {description:'Current edited Telegram message from the owner. For a forum message, use only topic.context for earlier Telegram turns and pass topic.topic_reference to replies and attachment tools.',schema:updatedPayloadSchema},
   {description:'Silent reaction change from the Telegram owner. Use the message ID and previous/current reactions as context. Do not send a reply solely because of this event.',schema:reactionEventSchema},
 ];
 export const eventDefinitions=()=>eventNames.map((name,index)=>({name,
@@ -50,7 +53,7 @@ const upstreamMessage=z.object({message_id:messageId,date:unixTime,edit_date:uni
   from:z.object({id:numericId,is_bot:z.boolean()}).optional(),text:z.string().optional(),
   caption:z.string().optional(),photo:z.array(upstreamPhoto).max(16).optional(),
   document:upstreamFile.extend({mime_type:z.string().optional(),file_name:z.string().optional()}).optional(),
-  reply_to_message:z.object({message_id:messageId,message_thread_id:messageId.optional()}).optional(),quote:z.unknown().optional(),
+  reply_to_message:z.object({message_id:messageId,message_thread_id:messageId.optional(),is_topic_message:z.boolean().optional()}).optional(),quote:z.unknown().optional(),
   business_connection_id:z.string().optional(),sender_business_bot:z.object({id:numericId}).optional(),
   sender_chat:z.object({id:z.number().int().safe()}).optional(),message_thread_id:messageId.optional(),
   is_topic_message:z.boolean().optional(),direct_messages_topic:z.object({topic_id:z.number().int().safe()}).optional(),
@@ -98,7 +101,8 @@ export function normalize(value:unknown,env:Env,now=Date.now()):TelegramEvent|nu
   if(!m.from || String(m.from.id)!==ownerId || m.from.is_bot || m.business_connection_id!==undefined ||
     m.sender_business_bot || m.sender_chat || m.direct_messages_topic || m.is_paid_post) return null;
   const chatId=String(m.chat.id);
-  const thread=m.chat.type==='supergroup'&&m.chat.is_forum&&m.is_topic_message&&chatId===topicGroup(env)?m.message_thread_id:undefined;
+  const isForum=m.chat.type==='supergroup'&&m.chat.is_forum===true&&chatId===topicGroup(env);
+  const thread=isForum?(m.is_topic_message?m.message_thread_id:GENERAL_TOPIC_ID):undefined;
   if(thread===undefined && (m.chat.type!=='private'||chatId!==ownerId||m.message_thread_id!==undefined||m.is_topic_message)) return null;
   const target=thread===undefined?undefined:{chatId,topicId:thread,messageId:m.message_id};
   const photos=m.photo?.slice().sort((a,b)=>b.width*b.height-a.width*a.height);
@@ -111,7 +115,10 @@ export function normalize(value:unknown,env:Env,now=Date.now()):TelegramEvent|nu
   if(edited && m.edit_date===undefined) throw new Error('invalid_edit_date');
   const messageDate=new Date(m.date*1000).toISOString();
   const editDate=edited?new Date(m.edit_date!*1000).toISOString():undefined;
-  const reply=thread===undefined||m.reply_to_message?.message_thread_id===thread?m.reply_to_message:undefined;
+  const parent=m.reply_to_message;
+  const sameThread=thread===GENERAL_TOPIC_ID?!parent?.is_topic_message&&(parent?.message_thread_id===undefined||
+    parent.message_thread_id===GENERAL_TOPIC_ID):parent?.message_thread_id===thread;
+  const reply=thread===undefined||sameThread?parent:undefined;
   const quote=reply?normalizeQuote(m.quote):undefined;
   const declaredMime=mimeType.safeParse(m.document?.mime_type);
   const file=source?{
@@ -132,5 +139,8 @@ export function normalize(value:unknown,env:Env,now=Date.now()):TelegramEvent|nu
 }
 export function matchesEvent(event:TelegramEvent,name:string,args:unknown) {
   const filter=filterSchema.safeParse(args);
-  return name===event.name && filter.success && filter.data.topic_id===event.data.topic?.topic_id;
+  if(name!==event.name||!filter.success) return false;
+  const topic=event.data.topic?.topic_id;
+  if(filter.data.dm_only) return topic===undefined;
+  return filter.data.topic_id===undefined||filter.data.topic_id===topic;
 }

@@ -9,6 +9,7 @@ import { deliverEvent } from '../../lib/events/delivery';
 import { CallbackClient } from '../../lib/events/callback';
 import { subscribe } from '../../lib/events/subscriptions';
 import { subscription } from '../support/fixtures';
+import { rememberTopicMessage } from '../../lib/telegram/topic-context';
 
 const group='-100987654321';
 const forum={id:Number(group),type:'supergroup',is_forum:true};
@@ -26,7 +27,8 @@ it('allows only the configured owner and forum, and drops replies and quotes fro
   expect(normalize({...raw,message:{...raw.message,from:{id:400,is_bot:false}}},config)).toBeNull();
   expect(matchesEvent(one,one.name,{topic_id:42})).toBe(true);
   expect(matchesEvent(one,one.name,{topic_id:43})).toBe(false);
-  expect(matchesEvent(one,one.name,{})).toBe(false);
+  expect(matchesEvent(one,one.name,{})).toBe(true);
+  expect(matchesEvent(one,one.name,{dm_only:true})).toBe(false);
   const second=normalize(incoming(43),config)!;
   const target=readTopicReference(config,'owner',one.data.topic!.topic_reference);
   const other=readTopicReference(config,'owner',second.data.topic!.topic_reference);
@@ -48,6 +50,33 @@ it('delivers a topic event to only that subscription, even beside a DM subscript
   await deliverEvent(e,normalize(incoming(42),e)!,2000,{callbacks:cb,clock:()=>2000,access:async()=>{},processing:async()=>{}});
   expect(post).toHaveBeenCalledOnce();
   expect(post.mock.calls[0][0]).toBe('https://receiver.example.com/42');
+});
+
+it('delivers new topics through an existing default subscription and includes only their previous context',async()=>{
+  const {db,sqlite}=database();
+  const e={...config,DB:db};
+  const cb=new CallbackClient(e.CALLBACK_ALLOWED_ORIGINS);
+  vi.spyOn(cb,'verify').mockResolvedValue();
+  const post=vi.spyOn(cb,'post').mockResolvedValue(new Response(null,{status:204}));
+  const s=subscription();
+  await subscribe(e,'owner',s,cb,1000,async()=>{});
+  await subscribe(e,'owner',{...s,arguments:{dm_only:true},delivery:{...s.delivery,url:'https://receiver.example.com/dm'}},
+    cb,1000,async()=>{});
+  for(const [topicId,id,text] of [[42,4,'Synthetic context A'],[43,5,'Synthetic context B'],[42,6,'Synthetic context A2']] as const)
+    await rememberTopicMessage(e,{chatId:group,topicId},id,{role:'bot',text},1500,1500);
+  await deliverEvent(e,normalize(incoming(42),e)!,2000,{callbacks:cb,clock:()=>2000,access:async()=>{},processing:async()=>{}});
+  expect(post).toHaveBeenCalledOnce();
+  expect(post.mock.calls[0][0]).toBe(s.delivery.url);
+  const topic=JSON.parse(post.mock.calls[0][4]).data.topic;
+  expect(topic.context.map((entry:{text:string})=>entry.text)).toEqual(['Synthetic context A','Synthetic context A2']);
+  expect(JSON.stringify(sqlite.prepare('SELECT * FROM topic_context').all())).not.toContain('Synthetic context A');
+});
+
+it('treats a topic-less forum message as General, never as the private DM',()=>{
+  const raw=incoming(42);
+  const {message_thread_id,is_topic_message,...message}=raw.message;
+  const event=normalize({...raw,message},config)!;
+  expect(event.data).toMatchObject({chat_id:group,topic:{topic_id:1}});
 });
 
 it('never permits an unconfigured forum or an unverified reply target to mutate Telegram',async()=>{

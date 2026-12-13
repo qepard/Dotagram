@@ -6,7 +6,8 @@ import { binding } from '../telegram/config';
 import { typing, failureReply } from '../telegram/feedback';
 import { responseWasSent } from '../telegram/response-status';
 import { eventDestination } from '../telegram/topic';
-import { matchesEvent, type TelegramEvent } from '../telegram/normalize';
+import { readTopicContext, rememberTopicMessage } from '../telegram/topic-context';
+import { filterSchema, matchesEvent, type TelegramEvent } from '../telegram/normalize';
 import { CallbackClient } from './callback';
 import { claimDelivery, finishDelivery, ownsClaim, type Claim } from './dedup';
 import { DELIVERY_MS, NOTICE_MS, MAX_ATTEMPTS, MIN_ATTEMPT_MS, TELEGRAM_CALL_MS, retryDelay } from './budget';
@@ -23,8 +24,8 @@ interface Outcome { id:string; state:'delivered'|'failed'|'uncertain'|'cancelled
 const installationRevoked = ['installation_revoked','installation_mismatch'];
 const category = (e:unknown) => e instanceof Failure ? e.category : 'delivery_failed';
 
-// Payloads and attempts remain invocation-local. Only opaque deduplication keys,
-// delivery state and bounded claims survive a request; there is no replay queue.
+// Callback delivery remains request-scoped. The encrypted forum context
+// is separate and never queues or replays events.
 export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number,deps:DeliveryDependencies={}) {
   if(env.SITES_IDENTITY_VERIFIED!=='true' || !env.OWNER_USER_ID) throw new Failure('identity_boundary_unverified');
   const clock=deps.clock??Date.now, sleep=deps.sleep??(ms=>new Promise(resolve=>setTimeout(resolve,ms)));
@@ -39,17 +40,36 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   // Retire obsolete bindings rather than redirecting them to a new owner/bot.
   await env.DB.prepare('DELETE FROM subscriptions WHERE id IN (SELECT id FROM subscriptions WHERE owner!=? OR bot_id!=? OR telegram_owner!=? LIMIT 100)')
     .bind(env.OWNER_USER_ID,botId,ownerId).run();
-  const rows=await env.DB.prepare(`SELECT id FROM subscriptions WHERE owner=? AND active=1 AND expires_at>?
+  const rows=await env.DB.prepare(`SELECT id,args FROM subscriptions WHERE owner=? AND active=1 AND expires_at>?
     AND created_at<=? AND name=? AND bot_id=? AND telegram_owner=? ORDER BY id`)
-    .bind(env.OWNER_USER_ID,clock(),acceptedAt,event.name,botId,ownerId).all<{id:string}>();
+    .bind(env.OWNER_USER_ID,clock(),acceptedAt,event.name,botId,ownerId).all<{id:string;args:string}>();
+  const topic=event.data.topic;
+  const getFilter=(args:string)=>{
+    try {return filterSchema.parse(JSON.parse(args));}
+    catch {return undefined;}
+  };
+  const preferred=!!topic&&rows.results.some(row=>getFilter(row.args)?.topic_id===topic.topic_id);
+  const inScope=(name:string,args:string)=>{
+    const filter=getFilter(args);
+    return !!filter&&matchesEvent(event,name,filter)&&(!preferred||filter.topic_id===topic?.topic_id);
+  };
+  const targets=rows.results.filter(row=>inScope(event.name,row.args));
   const {retry_ack,...webhookEvent}=event;
   if(retry_ack) await new TelegramService(env,noticeDeadline).acknowledgeRetry(retry_ack).catch(()=>{});
-  const payload=JSON.stringify(webhookEvent);
+  let payloadEvent=webhookEvent;
+  if(topic) {
+    try {
+      await rememberTopicMessage(env,destination,event.data.message_id,{role:'owner',
+        text:event.data.text||(event.data.file?'[Telegram attachment]':'')},Date.parse(event.timestamp),clock());
+      const context=await readTopicContext(env,destination,event.data.message_id,clock());
+      payloadEvent={...webhookEvent,data:{...event.data,topic:{...topic,context}}};
+    } catch { /* Context is optional. Do not lose the incoming message if storage is unavailable. */ }
+  }
+  const payload=JSON.stringify(payloadEvent);
   const current=(id:string)=>env.DB.prepare('SELECT * FROM subscriptions WHERE id=?').bind(id).first<Subscription>();
   const active=(sub:Subscription|null)=>{
     if(!sub?.active || sub.bot_id!==botId || sub.telegram_owner!==ownerId || sub.owner!==env.OWNER_USER_ID || sub.created_at>acceptedAt || sub.expires_at<=clock() || !sub.secret) return false;
-    try { return matchesEvent(event,sub.name,JSON.parse(sub.args)); }
-    catch { return false; }
+    return inScope(sub.name,sub.args);
   };
   let index=0;
   const outcomes:Outcome[]=[];
@@ -120,8 +140,8 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
     }
   }
   async function worker() {
-    while(index<rows.results.length) {
-      const id=rows.results[index++].id;
+    while(index<targets.length) {
+      const id=targets[index++].id;
       if(!active(await current(id))) {outcomes.push({id,state:'cancelled',attempts:0});continue;}
       if(clock()+MIN_ATTEMPT_MS>=deadline) {outcomes.push({id,state:'failed',attempts:0});continue;}
       // Fail closed on claim/storage errors: do not send an uncoordinated callback.
@@ -137,7 +157,7 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   }
   // All callbacks share one deadline and at most four run concurrently. A storage
   // failure loses this invocation; there is deliberately no later recovery job.
-  const workers=await Promise.allSettled(Array.from({length:Math.min(4,rows.results.length)},worker));
+  const workers=await Promise.allSettled(Array.from({length:Math.min(4,targets.length)},worker));
   await processing;
   if(workers.some(result=>result.status==='rejected')) throw new Failure('delivery_storage_failed');
   const processed=outcomes.length;

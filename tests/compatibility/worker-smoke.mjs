@@ -17,6 +17,7 @@ const modules=readdirSync(root,{recursive:true}).filter(f=>String(f).endsWith('.
 let callbacks=0,typing=0,notices=0,verified=0,ack=false,inflight=0,maxInflight=0;
 let imageReference;
 let fileReference;
+const receivedTopics=[];
 const mediaRequests=[];
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==','base64');
 const photo={file_id:'synthetic_photo',width:1,height:1};
@@ -37,7 +38,9 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
       else assert.equal(payload.data.text,'Synthetic owner text');
       assert.equal(payload.eventId,headers['webhook-id']);
       if(payload.data.topic) {
-        assert.equal(payload.data.chat_id,String(forum.id));assert.equal(url.pathname,`/thread-${payload.data.topic.topic_id}`);
+        assert.equal(payload.data.chat_id,String(forum.id));
+        assert.equal(url.pathname,payload.data.topic.topic_id===53?'/callback':`/thread-${payload.data.topic.topic_id}`);
+        receivedTopics.push(payload.data);
       } else assert.equal(payload.data.chat_id,'456');
       assert.equal(payload.cursor,null);
       await gate;assert.ok(ack);
@@ -82,10 +85,11 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
       return Response.json({ok:true,result:{file_id:photo.file_id,file_unique_id:'synthetic_unique',file_path:'photos/synthetic.png'}});
     }
     if(body.chat_id===forum.id){
-      assert.ok([51,52].includes(body.message_thread_id));
+      assert.ok([51,52,53].includes(body.message_thread_id));
       if(method==='sendChatAction') return Response.json({ok:true,result:true});
       assert.equal(method,'sendMessage');
-      return Response.json({ok:true,result:{...sent(body.text),chat:forum,message_thread_id:body.message_thread_id}});
+      return Response.json({ok:true,result:{...sent(body.text),chat:forum,message_thread_id:body.message_thread_id,
+        ...(body.reply_parameters?{reply_to_message:{message_id:body.reply_parameters.message_id}}:{})}});
     }
     assert.equal(body.chat_id,456);
     if(method==='sendChatAction') {assert.ok(callbacks>0);assert.equal(body.action,'typing');typing++;return Response.json({ok:true,result:true});}
@@ -112,7 +116,7 @@ try {
   for(const file of readdirSync('drizzle').filter(f=>f.endsWith('.sql')).sort())
     for(const sql of readFileSync(`drizzle/${file}`,'utf8').split('--> statement-breakpoint').map(s=>s.trim()).filter(Boolean)) await db.prepare(sql).run();
   const tables=(await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").all()).results.map(r=>r.name).sort();
-  assert.deepEqual(tables,['event_dedup','subscriptions']);
+  assert.deepEqual(tables,['event_dedup','subscriptions','topic_context']);
   for(const principal of ['owner','other']) {
     const page=await runtime.dispatchFetch('http://localhost/setup',{headers:{'oai-authenticated-user-id':principal,'oai-authenticated-user-email':'synthetic@example.com'}});
     const html=await page.text();assert.equal(page.status,200);assert.equal(html.includes('TELEGRAM_BOT_TOKEN'),principal==='owner');
@@ -218,6 +222,18 @@ try {
     const topicDeadline=Date.now()+2000;
     while(callbacks<beforeTopics+2&&Date.now()<topicDeadline) await pause(10);
     assert.equal(callbacks,beforeTopics+2);
+    for (const id of [553,554]) {
+      await ingress({update_id:id,message:{...update.message,message_id:id,
+        chat:forum,message_thread_id:53,is_topic_message:true}});
+      const deadline=Date.now()+2000;
+      while(!receivedTopics.some(data=>data.message_id===id)&&Date.now()<deadline) await pause(10);
+      assert.ok(receivedTopics.some(data=>data.message_id===id));
+    }
+    const newTopic=receivedTopics.find(data=>data.message_id===554).topic;
+    assert.deepEqual(newTopic.context.map(entry=>entry.message_id),[553]);
+    const ordinaryReply=await tool('telegram_send_message',{text:'Synthetic contextual reply',topic_reference:newTopic.topic_reference});
+    assert.equal(ordinaryReply.topic_id,53);
+    assert.equal(ordinaryReply.reply_to_message_id,554);
     const refresh=await rpc('events/subscribe',params);assert.equal(refresh.id,sub.id);
     await rpc('events/unsubscribe',{name:editParams.name,arguments:{},delivery:{mode:'webhook',url:params.delivery.url}});
   }

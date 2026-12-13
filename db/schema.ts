@@ -11,3 +11,9 @@ export const eventDedup = sqliteTable('event_dedup', {
   key:text('key').primaryKey(), state:text('state',{enum:['processing','delivered','failed']}).notNull(),
   claimToken:text('claim_token'), claimExpiresAt:integer('claim_expires_at').notNull(), expiresAt:integer('expires_at').notNull(),
 }, table=>[index('event_dedup_expiry').on(table.expiresAt)]);
+export const topicContext = sqliteTable('topic_context', {
+  key:text('key').primaryKey(), scope:text('scope').notNull(),
+  messageId:integer('message_id').notNull(), updatedAt:integer('updated_at').notNull(),
+  expiresAt:integer('expires_at').notNull(), content:text('content').notNull(),
+}, table=>[index('topic_context_scope_message').on(table.scope,table.messageId),
+  index('topic_context_expiry').on(table.expiresAt)]);
