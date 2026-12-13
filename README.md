@@ -15,7 +15,8 @@ Subscribe separately to `telegram.message.reaction_changed` with `{}` to receive
 ### Photos and files
 
 - Send a Telegram photo or a JPEG, PNG, or WebP image document in the bot's private chat. The event carries its caption, if any, and a 24-hour signed reference that the Dot opens with `telegram_read_image`. Dotagram selects the largest Telegram photo rendition reported within the 2 MiB limit.
-- Ask the Dot to send an attached or generated ChatGPT file to Telegram. `telegram_send_photo` sends a JPEG, PNG, or WebP as a photo. `telegram_send_file` sends any supported attachment as a document, preserving its bytes. Both accept one file up to 10 MiB, an optional caption, and an optional reply target.
+- The same events include a signed file reference for photos and documents. The Dot can call `telegram_read_file` for text or binary content on demand. The hosted Bot API can download up to 20 MB. Binary content is returned in 1 MiB chunks to keep individual MCP responses bounded.
+- Ask the Dot to send an attached or generated ChatGPT file to Telegram. `telegram_send_photo` sends a JPEG, PNG, or WebP as a photo up to 10 MB. `telegram_send_file` streams a document up to 50 MB, preserving its bytes. Both accept an optional caption and reply target. These are the hosted Telegram Bot API limits. [Telegram Bot API](https://core.telegram.org/bots/api#sending-files)
 - For an existing installation, deploy the new version and refresh the Dotagram plugin's tool catalog in ChatGPT. The two event names and their subscription arguments stay the same. [OpenAI MCP Events](https://developers.openai.com/plugins/build/mcp-events#test-in-chatgpt)
 
 To further expand your Dot's messaging capabilities, check out [SlackDot](https://github.com/evansumarosenberg/SlackDot), a companion project that provides a similar bridge for multiple Slack workspaces.

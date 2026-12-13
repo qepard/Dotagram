@@ -4,9 +4,17 @@ import type { TelegramFetch } from './client';
 import { imageReference } from './image-reference';
 
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
-export const MAX_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+export const MAX_TELEGRAM_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+export const MAX_TELEGRAM_DOCUMENT_BYTES = 50 * 1024 * 1024;
+export const FILE_CHUNK_BYTES = 1024 * 1024;
 export const imageMime = z.enum(['image/jpeg', 'image/png', 'image/webp']);
 export const readImageSchema = z.object({ image_reference: imageReference }).strict();
+export const readFileSchema = z.object({
+  file_reference: imageReference,
+  offset: z.number().int().min(0).max(MAX_TELEGRAM_DOWNLOAD_BYTES).optional(),
+}).strict();
+export const mimeType = z.string().regex(/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/).max(128);
 export const captionSchema = z.string().max(2048)
   .refine(text => text.isWellFormed() && Array.from(text).length <= 1024, 'Use at most 1024 Unicode characters')
   .meta({ maxLength: 1024 });
@@ -26,8 +34,8 @@ export function chatGptFileUrl(value: string) {
   return url.href;
 }
 
-export async function downloadBytes(url: string, max: number, transport: TelegramFetch, deadline: number) {
-  const remaining = Math.min(8000, deadline - Date.now());
+export async function downloadResponse(url: string, max: number, transport: TelegramFetch, deadline: number, cap=8000) {
+  const remaining = Math.min(cap, deadline - Date.now());
   if (remaining <= 0) throw new Failure('execution_deadline');
   const signal = AbortSignal.timeout(remaining);
   try {
@@ -36,6 +44,16 @@ export async function downloadBytes(url: string, max: number, transport: Telegra
       void response.body?.cancel().catch(() => {});
       throw new Failure(response.status === 200 ? 'file_too_large' : 'file_download_failed');
     }
+    return response;
+  } catch (error) {
+    if (error instanceof Failure) throw error;
+    throw new Failure('file_download_failed');
+  }
+}
+
+export async function downloadBytes(url: string, max: number, transport: TelegramFetch, deadline: number) {
+  const response = await downloadResponse(url,max,transport,deadline);
+  try {
     const bytes = await boundedBytes(response, max);
     if (!bytes.length) throw new Failure('file_download_failed');
     return Buffer.from(bytes);
@@ -45,6 +63,35 @@ export async function downloadBytes(url: string, max: number, transport: Telegra
       throw error;
     }
     throw new Failure('file_download_failed');
+  }
+}
+
+export async function readFileChunk(response: Response, offset: number) {
+  const reader=response.body?.getReader();
+  if(!reader) throw new Failure('file_download_failed');
+  const bytes=new Uint8Array(FILE_CHUNK_BYTES);
+  let scanned=0,copied=0,more=false;
+  try {
+    for(;;) {
+      const {done,value}=await reader.read();
+      if(done) break;
+      const start=Math.max(0,offset-scanned);
+      scanned+=value.byteLength;
+      if(scanned>MAX_TELEGRAM_DOWNLOAD_BYTES) throw new Failure('file_too_large');
+      if(start>=value.length) continue;
+      const take=Math.min(value.length-start,bytes.length-copied);
+      bytes.set(value.subarray(start,start+take),copied);
+      copied+=take;
+      if(start+take<value.length) {more=true;break;}
+    }
+    if(!copied) throw new Failure('invalid_file_offset');
+    return {bytes:Buffer.from(bytes.subarray(0,copied)),next:more?offset+copied:null};
+  } catch(error) {
+    if(error instanceof Failure) throw error;
+    throw new Failure('file_download_failed');
+  } finally {
+    void reader.cancel().catch(()=>{});
+    reader.releaseLock();
   }
 }
 

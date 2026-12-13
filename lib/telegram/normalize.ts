@@ -3,7 +3,7 @@ import { hash } from '../runtime/crypto';
 import type { Env } from '../runtime/config';
 import { binding, numericId, decimalId } from './config';
 import { issueImageReference, telegramFileId, imageReference } from './image-reference';
-import { imageMime, MAX_IMAGE_BYTES } from './media';
+import { imageMime, MAX_IMAGE_BYTES, mimeType } from './media';
 import { eventQuote, normalizeQuote } from './quote';
 
 export const messageId=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -20,14 +20,15 @@ const reactionType=z.discriminatedUnion('type',[
 const reactionPayload=z.object({previous:z.array(reactionType),current:z.array(reactionType)}).strict();
 const common={bot_id:decimalId,chat_id:decimalId,sender_user_id:decimalId,message_id:messageId,update_id:updateId,
   text:z.string(),image:z.object({image_reference:imageReference}).strict().optional(),
+  file:z.object({file_reference:imageReference,file_name:z.string(),mime_type:mimeType,size_bytes:z.number().int().nonnegative().optional()}).strict().optional(),
   message_date:z.iso.datetime(),reply_to_message_id:messageId.nullable(),quote:eventQuote.optional(),
   reaction:reactionPayload.optional()};
 export const payloadSchema=z.object(common).strict();
 export const updatedPayloadSchema=z.object({...common,edit_date:z.iso.datetime()}).strict();
 export const reactionEventSchema=payloadSchema.extend({text:z.literal(''),reply_to_message_id:z.null(),reaction:reactionPayload});
 const eventDetails=[
-  {description:'New owner DM text or image. Call telegram_read_image with image.image_reference to view an attached image.',schema:payloadSchema},
-  {description:'Current edited owner DM text or image and caption, without a previous version or diff.',schema:updatedPayloadSchema},
+  {description:'New owner DM text, image, or document. Open image.image_reference with telegram_read_image or file.file_reference with telegram_read_file.',schema:payloadSchema},
+  {description:'Current edited owner DM text, image, or document and caption.',schema:updatedPayloadSchema},
   {description:'Silent reaction change from the Telegram owner. Use the message ID and previous/current reactions as context. Do not send a reply solely because of this event.',schema:reactionEventSchema},
 ];
 export const eventDefinitions=()=>eventNames.map((name,index)=>({name,
@@ -44,7 +45,7 @@ const upstreamMessage=z.object({message_id:messageId,date:unixTime,edit_date:uni
   chat:z.object({id:z.number().int().min(-Number.MAX_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER),type:z.string()}),
   from:z.object({id:numericId,is_bot:z.boolean()}).optional(),text:z.string().optional(),
   caption:z.string().optional(),photo:z.array(upstreamPhoto).max(16).optional(),
-  document:upstreamFile.extend({mime_type:z.string().optional()}).optional(),
+  document:upstreamFile.extend({mime_type:z.string().optional(),file_name:z.string().optional()}).optional(),
   reply_to_message:z.object({message_id:messageId}).optional(),quote:z.unknown().optional(),
   business_connection_id:z.string().optional(),sender_business_bot:z.object({id:numericId}).optional(),
   sender_chat:z.object({id:z.number().int().safe()}).optional(),message_thread_id:messageId.optional(),
@@ -77,19 +78,28 @@ export function normalize(value:unknown,env:Env,now=Date.now()):TelegramEvent|nu
   if(m.chat.type!=='private' || String(m.chat.id)!==ownerId || !m.from || String(m.from.id)!==ownerId || m.from.is_bot ||
     m.business_connection_id!==undefined || m.sender_business_bot || m.sender_chat || m.message_thread_id!==undefined ||
     m.is_topic_message || m.direct_messages_topic || m.is_paid_post) return null;
-  const photo=m.photo?.filter(size=>size.file_size===undefined || size.file_size<=MAX_IMAGE_BYTES)
-    .sort((a,b)=>b.width*b.height-a.width*a.height)[0];
+  const photos=m.photo?.slice().sort((a,b)=>b.width*b.height-a.width*a.height);
+  const photo=photos?.find(size=>size.file_size===undefined || size.file_size<=MAX_IMAGE_BYTES);
   const document=imageMime.safeParse(m.document?.mime_type).success?m.document:undefined;
   const attachment=photo??document;
-  if(!m.text && !attachment) return null;
+  const source=m.document??photos?.[0];
+  if(!m.text && !source) return null;
   const edited=!!update.edited_message;
   if(edited && m.edit_date===undefined) throw new Error('invalid_edit_date');
   const messageDate=new Date(m.date*1000).toISOString();
   const editDate=edited?new Date(m.edit_date!*1000).toISOString():undefined;
   const quote=m.reply_to_message?normalizeQuote(m.quote):undefined;
+  const declaredMime=mimeType.safeParse(m.document?.mime_type);
+  const file=source?{
+    file_reference:issueImageReference(env,source.file_id,now),
+    file_name:m.document?.file_name?.slice(0,255)|| (m.document?'telegram-file':'telegram-photo.jpg'),
+    mime_type:declaredMime.success?declaredMime.data:m.document?'application/octet-stream':'image/jpeg',
+    ...(source.file_size===undefined?{}:{size_bytes:source.file_size}),
+  }:undefined;
   const data={bot_id:botId,chat_id:ownerId,sender_user_id:ownerId,message_id:m.message_id,update_id:update.update_id,
     text:m.text??m.caption??'',message_date:messageDate,reply_to_message_id:m.reply_to_message?.message_id??null,
     ...(quote?{quote}:{}),
+    ...(file?{file}:{}),
     ...(attachment?{image:{image_reference:issueImageReference(env,attachment.file_id,now)}}:{}),
     ...(edited?{edit_date:editDate}:{})};
   return {eventId:`evt_${hash(JSON.stringify(['dotagram-event-v1',botId,update.update_id]))}`,
