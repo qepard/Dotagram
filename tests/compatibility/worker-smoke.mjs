@@ -6,19 +6,22 @@ import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
 import {Webhook} from 'standardwebhooks';
 const scenario=process.argv.find(v=>v.startsWith('--scenario='))?.split('=')[1]??'success';
-assert.ok(['success','retry','exhaustion','permanent','rate-limit','timeout','interrupt','fanout','duplicate','notice-failure'].includes(scenario));
+assert.ok(['success','retry','exhaustion','permanent','rate-limit','timeout','interrupt','fanout','duplicate','notice-failure','status'].includes(scenario));
 const root=resolve('dist/server'),secret=`whsec_${Buffer.alloc(32,7).toString('base64')}`;
 const bot={id:123,is_bot:true,first_name:'Synthetic',username:'synthetic_bot',can_join_groups:false,can_read_all_group_messages:false,supports_inline_queries:false};
 const forum={id:-100987654321,type:'supergroup',is_forum:true};
 const bindings={OWNER_USER_ID:'owner',SITES_IDENTITY_VERIFIED:'true',TELEGRAM_BOT_TOKEN:'123:synthetic',TELEGRAM_BOT_INFO:JSON.stringify(bot),
   TELEGRAM_OWNER_USER_ID:'456',TELEGRAM_TOPIC_CHAT_ID:String(forum.id),TELEGRAM_WEBHOOK_SECRET:'synthetic_secret',
-  SUBSCRIPTION_ENCRYPTION_KEY:Buffer.alloc(32,5).toString('base64'),CALLBACK_ALLOWED_ORIGINS:'https://receiver.example.com'};
+  SUBSCRIPTION_ENCRYPTION_KEY:Buffer.alloc(32,5).toString('base64'),CALLBACK_ALLOWED_ORIGINS:'https://receiver.example.com',
+  ...(['status','timeout'].includes(scenario)?{DOTAGRAM_STATUS_DELAY_MS:'200',DOTAGRAM_STATUS_TIMEOUT_MS:'2300'}:{})};
 const modules=readdirSync(root,{recursive:true}).filter(f=>String(f).endsWith('.js')).map(String).sort((a,b)=>a==='index.js'?-1:b==='index.js'?1:a.localeCompare(b));
 let callbacks=0,typing=0,notices=0,verified=0,ack=false,inflight=0,maxInflight=0;
 let imageReference;
 let fileReference;
 const receivedTopics=[];
-const receipts=[];
+const banners=new Map(),statusActions=[];
+let nextBanner=800;
+const statusTexts=['Готовлю ответ…','Ответ пока не удалось подтвердить','Не удалось запустить ответ'];
 const mediaRequests=[];
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==','base64');
 const photo={file_id:'synthetic_photo',width:1,height:1};
@@ -85,9 +88,29 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
       assert.equal(body.file_id,photo.file_id);
       return Response.json({ok:true,result:{file_id:photo.file_id,file_unique_id:'synthetic_unique',file_path:'photos/synthetic.png'}});
     }
-    if(method==='setMessageReaction'&&body.reaction?.[0]?.emoji==='👀') {
-      assert.ok(ack&&callbacks>0);
-      receipts.push({chat:body.chat_id,message:body.message_id});
+    if(method==='setMessageReaction') assert.notEqual(body.reaction?.[0]?.emoji,'👀');
+    if(method==='sendMessage'&&statusTexts.includes(body.text)) {
+      const id=nextBanner++;
+      const chat=body.chat_id===forum.id?forum:sent('').chat;
+      const banner={...sent(body.text,id),chat,message_thread_id:body.message_thread_id,
+        reply_to_message:{message_id:body.reply_parameters.message_id}};
+      banners.set(id,banner);
+      statusActions.push({method,id,body});
+      if(body.text===statusTexts[2]&&body.chat_id===456)
+        assert.equal(body.reply_markup.inline_keyboard[0][0].text,'Повторить');
+      if(body.text!==statusTexts[0]) notices++;
+      if(scenario==='notice-failure') return Response.json({ok:false,error_code:403,description:'blocked'});
+      return Response.json({ok:true,result:banner});
+    }
+    if(method==='editMessageText'&&banners.has(body.message_id)) {
+      const banner={...banners.get(body.message_id),text:body.text};
+      statusActions.push({method,id:body.message_id,body});
+      if(body.text===statusTexts[1]) notices++;
+      return Response.json({ok:true,result:banner});
+    }
+    if(method==='deleteMessage'&&banners.has(body.message_id)) {
+      statusActions.push({method,id:body.message_id,body});
+      banners.delete(body.message_id);
       return Response.json({ok:true,result:true});
     }
     if(body.chat_id===forum.id){
@@ -98,7 +121,7 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
         ...(body.reply_parameters?{reply_to_message:{message_id:body.reply_parameters.message_id}}:{})}});
     }
     assert.equal(body.chat_id,456);
-    if(method==='sendChatAction') {assert.ok(callbacks>0);assert.equal(body.action,'typing');typing++;return Response.json({ok:true,result:true});}
+    if(method==='sendChatAction') {assert.equal(body.action,'typing');typing++;return Response.json({ok:true,result:true});}
     if(method==='sendMessage') {
       if(body.text.includes("couldn't confirm") || body.text.includes("Повторить")) {notices++;assert.equal(body.reply_parameters.message_id,20);
         if(body.text.includes("Повторить")) assert.equal(body.reply_markup.inline_keyboard[0][0].text,'Повторить');
@@ -122,7 +145,7 @@ try {
   for(const file of readdirSync('drizzle').filter(f=>f.endsWith('.sql')).sort())
     for(const sql of readFileSync(`drizzle/${file}`,'utf8').split('--> statement-breakpoint').map(s=>s.trim()).filter(Boolean)) await db.prepare(sql).run();
   const tables=(await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").all()).results.map(r=>r.name).sort();
-  assert.deepEqual(tables,['event_dedup','subscriptions','topic_context']);
+  assert.deepEqual(tables,['event_dedup','reply_status','subscriptions','topic_context']);
   for(const principal of ['owner','other']) {
     const page=await runtime.dispatchFetch('http://localhost/setup',{headers:{'oai-authenticated-user-id':principal,'oai-authenticated-user-email':'synthetic@example.com'}});
     const html=await page.text();assert.equal(page.status,200);assert.equal(html.includes('TELEGRAM_BOT_TOKEN'),principal==='owner');
@@ -136,7 +159,7 @@ try {
   }
   await rpc('tools/list',{},'other');await rpc('tools/list',{},'');
   assert.ok((await rpc('server/discover')).supportedVersions.includes('2026-07-28'));
-  assert.equal((await rpc('tools/list')).tools.length,10);assert.equal((await rpc('events/list')).events.length,3);
+  assert.equal((await rpc('tools/list')).tools.length,11);assert.equal((await rpc('events/list')).events.length,3);
   async function tool(name,args={}) {const result=await rpc('tools/call',{name,arguments:args});assert.ok(!result.isError,
     `${name}: ${JSON.stringify(result)}. Media requests: ${mediaRequests.join(', ')}`);return result.structuredContent;}
   assert.equal((await tool('telegram_get_connection_info')).bot_id,'123');
@@ -152,6 +175,34 @@ try {
   if(scenario==='fanout') for(let i=1;i<6;i++) await rpc('events/subscribe',{...params,delivery:{...params.delivery,url:`https://receiver.example.com/callback/${i}`}});
   const update={update_id:10,message:{message_id:20,date:1794000000,chat:{id:456,type:'private'},from:{id:456,is_bot:false},text:'Synthetic owner text'}};
   async function ingress(body=update,token='synthetic_secret') {return runtime.dispatchFetch('http://localhost/telegram/webhook',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':token},body:JSON.stringify(body)});}
+  if(scenario==='status') {
+    const observed=async predicate=>{
+      const end=Date.now()+4500;
+      while(!predicate()&&Date.now()<end) await pause(20);
+      assert.ok(predicate());
+    };
+    const topicUpdate=id=>({update_id:id,message:{...update.message,message_id:id,chat:forum,message_thread_id:53,is_topic_message:true}});
+    assert.equal((await ingress(topicUpdate(600))).status,200);
+    ack=true;release();
+    await observed(()=>statusActions.some(a=>a.body.reply_parameters?.message_id===600));
+    const first=statusActions.find(a=>a.body.reply_parameters?.message_id===600);
+    const event=receivedTopics.find(data=>data.message_id===600);
+    assert.ok(event?.response_reference);
+    const answer=await tool('telegram_send_message',{text:'Synthetic final text',response_reference:event.response_reference});
+    assert.equal(answer.message_id,first.id);
+    assert.equal(answer.reply_to_message_id,600);
+    await ingress(topicUpdate(600));
+    await pause(250);
+    assert.equal(receivedTopics.filter(data=>data.message_id===600).length,1);
+    assert.equal(statusActions.filter(a=>a.body.reply_parameters?.message_id===600).length,1);
+    await ingress(topicUpdate(601));
+    await observed(()=>statusActions.some(a=>a.body.text===statusTexts[1]));
+    const second=statusActions.find(a=>a.body.text===statusTexts[1]);
+    const quiet=receivedTopics.find(data=>data.message_id===601);
+    await tool('telegram_close_response',{response_reference:quiet.response_reference});
+    assert.ok(statusActions.some(a=>a.method==='deleteMessage'&&a.id===second.id));
+    console.log(JSON.stringify({scenario,result:'pass'}));
+  } else {
   assert.equal((await ingress(update,'wrong')).status,403);
   assert.equal((await ingress({...update,message:{...update.message,from:{id:999,is_bot:false}}})).status,200);assert.equal(callbacks,0);
   const started=Date.now();assert.equal((await ingress()).status,200);const ackMs=Date.now()-started;assert.ok(ackMs<3000);ack=true;release();
@@ -164,7 +215,8 @@ try {
     const success=['success','retry','fanout','duplicate'].includes(scenario);
     const end=started+28000;
     while(Date.now()<end && (success?typing===0:notices===0)) await pause(20);
-    assert.equal(typing,success?1:0);assert.equal(notices,success?0:1);
+    if(success||scenario==='timeout') assert.ok(typing>=1);
+    assert.equal(notices,success?0:1);
     if(scenario==='duplicate') {await ingress();await pause(150);assert.equal(callbacks,1);assert.equal(typing,1);}
     if(scenario==='fanout') {while(callbacks<6&&Date.now()<end) await pause(20);assert.equal(callbacks,6);assert.ok(maxInflight<=4);}
     if(['permanent','rate-limit'].includes(scenario)) assert.equal(callbacks,1);
@@ -240,13 +292,10 @@ try {
     const ordinaryReply=await tool('telegram_send_message',{text:'Synthetic contextual reply',topic_reference:newTopic.topic_reference});
     assert.equal(ordinaryReply.topic_id,53);
     assert.equal(ordinaryReply.reply_to_message_id,554);
-    const receiptDeadline=Date.now()+2000;
-    while(!receipts.some(r=>r.chat===forum.id&&r.message===554)&&Date.now()<receiptDeadline) await pause(10);
-    assert.ok(receipts.some(r=>r.chat===456&&r.message===20));
-    assert.equal(receipts.filter(r=>r.chat===forum.id&&r.message===554).length,1);
     const refresh=await rpc('events/subscribe',params);assert.equal(refresh.id,sub.id);
     await rpc('events/unsubscribe',{name:editParams.name,arguments:{},delivery:{mode:'webhook',url:params.delivery.url}});
   }
   await rpc('events/unsubscribe',{name:params.name,arguments:{},delivery:{mode:'webhook',url:params.delivery.url}});
   console.log(JSON.stringify({scenario,ackMs,callbacks,typing,notices,maxInflight,result:'pass'}));
+  }
 } finally {release();await runtime.dispose();}

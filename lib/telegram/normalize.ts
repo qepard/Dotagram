@@ -7,6 +7,7 @@ import { imageMime, MAX_IMAGE_BYTES, mimeType } from './media';
 import { eventQuote, normalizeQuote } from './quote';
 import { verifiedRetry } from './retry';
 import { chatIdSchema, GENERAL_TOPIC_ID, issueTopicReference, topicGroup, topicIdSchema, topicReferenceSchema } from './topic';
+import { responseReferenceSchema } from './response-reference';
 
 export const messageId=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const updateId=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -28,12 +29,12 @@ const common={bot_id:decimalId,chat_id:chatIdSchema,sender_user_id:decimalId,mes
   topic:z.object({topic_id:topicIdSchema,topic_reference:topicReferenceSchema,
     context:z.array(z.object({role:z.enum(['owner','bot']),text:z.string(),message_id:messageId}).strict()).optional(),
   }).strict().optional(),
-  reaction:reactionPayload.optional()};
+  reaction:reactionPayload.optional(),response_reference:responseReferenceSchema.optional()};
 export const payloadSchema=z.object(common).strict();
 export const updatedPayloadSchema=z.object({...common,edit_date:z.iso.datetime()}).strict();
 export const reactionEventSchema=payloadSchema.extend({text:z.literal(''),reply_to_message_id:z.null(),reaction:reactionPayload});
 const eventDetails=[
-  {description:'New Telegram message from the owner. For a forum message, use only topic.context for earlier Telegram turns and pass topic.topic_reference to replies and attachment tools.',schema:payloadSchema},
+  {description:'New Telegram message from the owner. Pass response_reference to your reply tool, or call telegram_close_response with it when intentionally not replying. For forum history use only topic.context.',schema:payloadSchema},
   {description:'Current edited Telegram message from the owner. For a forum message, use only topic.context for earlier Telegram turns and pass topic.topic_reference to replies and attachment tools.',schema:updatedPayloadSchema},
   {description:'Silent reaction change from the Telegram owner. Use the message ID and previous/current reactions as context. Do not send a reply solely because of this event.',schema:reactionEventSchema},
 ];

@@ -4,6 +4,8 @@ export interface Env {
   TELEGRAM_WEBHOOK_SECRET: string;
   TELEGRAM_OWNER_USER_ID: string;
   TELEGRAM_TOPIC_CHAT_ID?: string;
+  DOTAGRAM_STATUS_DELAY_MS?: string;
+  DOTAGRAM_STATUS_TIMEOUT_MS?: string;
   TELEGRAM_BOT_INFO: string;
   OWNER_USER_ID: string;
   SUBSCRIPTION_ENCRYPTION_KEY: string;

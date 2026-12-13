@@ -11,8 +11,7 @@ async function fixture(count=1,eventName='telegram.message.created') {
   vi.spyOn(cb,'verify').mockResolvedValue();const ids:string[]=[];
   for(let i=0;i<count;i++) ids.push((await subscribe(e,'owner',{...subscription(),name:eventName,delivery:{...subscription().delivery,url:`https://receiver.example.com/${i}`}},cb,1000,async()=>{})).id);
   let now=2000;const processing=vi.fn(async()=>{}),notice=vi.fn(async()=>{}),access=vi.fn(async()=>{});
-  const acknowledge=vi.fn(async()=>{});
-  const deps={callbacks:cb,processing,notice,access,acknowledge,clock:()=>now,sleep:async(ms:number)=>{now+=ms;}};
+  const deps={callbacks:cb,processing,notice,access,clock:()=>now,sleep:async(ms:number)=>{now+=ms;}};
   return {e,sqlite,cb,ids,deps,event:normalize(update(),e)!,advance:(ms:number)=>{now+=ms;}};
 }
 it('delivers once per subscription, fans out at most four, types once and suppresses duplicates',async()=>{
@@ -20,9 +19,7 @@ it('delivers once per subscription, fans out at most four, types once and suppre
   const post=vi.spyOn(f.cb,'post').mockImplementation(async()=>{inflight++;max=Math.max(max,inflight);await new Promise(r=>setTimeout(r,5));inflight--;return new Response(null,{status:204});});
   await deliverEvent(f.e,f.event,2000,f.deps);
   expect(post).toHaveBeenCalledTimes(7);expect(max).toBe(4);expect(f.deps.processing).toHaveBeenCalledOnce();
-  expect(f.deps.acknowledge).toHaveBeenCalledExactlyOnceWith({chatId:'456'},20,expect.any(Number));
   await deliverEvent(f.e,f.event,2000,f.deps);expect(post).toHaveBeenCalledTimes(7);expect(f.deps.notice).not.toHaveBeenCalled();
-  expect(f.deps.acknowledge).toHaveBeenCalledOnce();
   const dump=JSON.stringify(f.sqlite.prepare('SELECT * FROM event_dedup').all());expect(dump).not.toContain(f.event.data.text);expect(dump).not.toContain(f.event.eventId);
 });
 it.each([410,413,400,302])('does not retry terminal callback %i',async status=>{
@@ -36,7 +33,6 @@ it.each([408,500])('does not retry unconfirmed callback %i or offer an unsafe re
   f.advance(50000);
   await deliverEvent(f.e,f.event,52000,f.deps);
   expect(post).toHaveBeenCalledOnce();expect(f.deps.notice).toHaveBeenCalledOnce();
-  expect(f.deps.acknowledge).not.toHaveBeenCalled();
   expect(f.deps.notice).toHaveBeenCalledWith(f.event,expect.stringContaining("couldn't confirm"),expect.any(Number),false);
 });
 it('offers a manual retry only after confirmed rejection',async()=>{

@@ -7,7 +7,8 @@ import {readReference} from '../../lib/telegram/message-reference';
 import {retryButton} from '../../lib/telegram/retry';
 import type {TelegramFetch} from '../../lib/telegram/client';
 import {z} from 'zod';
-const e=env({} as D1Database);
+import {database} from '../support/database';
+const e=env(database().db);
 afterEach(()=>vi.restoreAllMocks());
 it('allows a deliberate retry only from the owner on a signed bot notice',()=>{
   const {message}=update();

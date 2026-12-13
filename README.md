@@ -12,9 +12,9 @@ Replies with a selected fragment include the quote text and its UTF-16 position 
 
 Subscribe separately to `telegram.message.reaction_changed` with `{}` to receive silent feedback. It includes the target message ID and both reaction sets, so an empty current set means the owner removed the reaction. Instruct that automation to use reactions as context and never send a Telegram reply to a reaction. Delivery depends on Telegram emitting the update for the chat.
 
-After ChatGPT accepts a new message, Dotagram refreshes the Telegram typing indicator within the Worker's 25-second window and stops refreshing once a reply to that message is confirmed. A confirmed rejection offers a signed **Повторить** button in the original conversation. An unconfirmed delivery produces a notice without automatic resubmission. ChatGPT's webhook acknowledges receipt and provides no notification when an accepted run later stops or fails.
+Dotagram shows typing in the source chat and topic. After `DOTAGRAM_STATUS_DELAY_MS` (5 seconds by default) it posts one reply, **Готовлю ответ…**, if the answer is still pending. If no answer or close signal arrives by `DOTAGRAM_STATUS_TIMEOUT_MS` (20 seconds by default), the same status says **Ответ пока не удалось подтвердить**. A confirmed launch rejection has a separate status.
 
-Dotagram adds a quiet 👀 reaction to a new message once ChatGPT acknowledges delivery, even if the Dot sends no reply. This works in the private bot chat and configured forum topics where Telegram permits that emoji. It indicates delivery to ChatGPT.
+The Dot passes the event's `response_reference` to the text, photo, or file tool, or to `telegram_close_response` when intentionally skipping a reply. Dotagram keeps the status ID itself. The first compatible text replaces the status. Quotes and attachments are sent separately, and the status is removed after confirmation. Late replies can clear or replace the expired status. Status IDs are eligible for cleanup for up to 47 hours. Delivery produces no read receipt or automatic 👀.
 
 ### Photos and files
 
