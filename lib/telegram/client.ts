@@ -4,10 +4,11 @@ import { telegramConfig } from './config';
 import { TELEGRAM_CALL_MS } from '../events/budget';
 
 export type TelegramFetch=(url:string,init:RequestInit)=>Promise<Response>;
-export function telegramClientOptions(deadline=Infinity,transport:TelegramFetch=(url,init)=>globalThis.fetch(url,init)) {
+export function telegramClientOptions(deadline=Infinity,transport:TelegramFetch=(url,init)=>globalThis.fetch(url,init),
+  callLimit=TELEGRAM_CALL_MS) {
   return {timeoutSeconds:5,canUseWebhookReply:()=>false,sensitiveLogs:false,
     fetch:async(url:RequestInfo|URL,init?:RequestInit)=>{
-      const remaining=Math.min(TELEGRAM_CALL_MS,deadline-Date.now());
+      const remaining=Math.min(callLimit,deadline-Date.now());
       if(remaining<=0) throw new Failure('execution_deadline');
       // grammY's Node entry uses an AbortSignal polyfill. Bridge its events to
       // a native controller; AbortSignal.any rejects that polyfill in Node.

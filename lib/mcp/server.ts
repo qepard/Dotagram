@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { owner, Failure, type Env } from '../runtime/config';
 import { TelegramService, sendSchema, sendMediaSchema, editSchema, targetSchema, reactionSchema, sentSchema, targetResultSchema,
   reactionResultSchema, connectionSchema } from '../telegram/service';
-import { readImageSchema } from '../telegram/media';
+import { readFileSchema, readImageSchema } from '../telegram/media';
 import { eventDefinitions } from '../telegram/normalize';
 import { subscribe, unsubscribe } from '../events/subscriptions';
 
@@ -38,14 +38,23 @@ export function server(env:Env,principal:string) {
     try {return {content:[await new TelegramService(env,Date.now()+15000).readImage(input,principal)]};}
     catch(e) {return toolError(e);}
   });
+  mcp.registerTool('telegram_read_file',{
+    description:'Read an owner Telegram attachment using file.file_reference from its event. Returns the complete small text file or an MCP binary resource chunk. Use next_offset to read the next chunk. The hosted Telegram Bot API can download files up to 20 MB.',
+    inputSchema:readFileSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true},
+  },async input=>{
+    try {
+      const {metadata,resource}=await new TelegramService(env,Date.now()+25000).readFile(input,principal);
+      return {content:[{type:'text' as const,text:JSON.stringify(metadata)},{type:'resource' as const,resource}]};
+    } catch(e) {return toolError(e);}
+  });
   const mediaTool={inputSchema:sendMediaSchema,outputSchema:sentSchema,annotations:write,
     _meta:{'openai/fileParams':['file']}};
   mcp.registerTool('telegram_send_photo',{
     ...mediaTool,description:'Send one attached or generated ChatGPT image to the connected Telegram owner as a photo. Use the actual ChatGPT file attachment, up to 10 MiB. Supports an optional caption and exact reply target. Do not retry ambiguous writes automatically.',
   },input=>tool(()=>new TelegramService(env,Date.now()+20000).sendMedia(input,principal,'photo')));
   mcp.registerTool('telegram_send_file',{
-    ...mediaTool,description:'Send one attached or generated ChatGPT file to the connected Telegram owner as a document, preserving the file bytes. Use the actual ChatGPT file attachment, up to 10 MiB. Supports an optional caption and exact reply target. Do not retry ambiguous writes automatically.',
-  },input=>tool(()=>new TelegramService(env,Date.now()+20000).sendMedia(input,principal,'document')));
+    ...mediaTool,description:'Send one attached or generated ChatGPT file to the connected Telegram owner as a document, preserving the file bytes. Use the actual ChatGPT file attachment, up to 50 MB. Supports an optional caption and exact reply target. Do not retry ambiguous writes automatically.',
+  },input=>tool(()=>new TelegramService(env,Date.now()+55000).sendMedia(input,principal,'document')));
   mcp.server.setRequestHandler('events/list',{params:objectResult,result:objectResult},async()=>({events:eventDefinitions()}));
   mcp.server.setRequestHandler('events/subscribe',{params:objectResult,result:objectResult},async params=>{
     try {return await subscribe(env,principal,params);}

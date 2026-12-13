@@ -14,6 +14,7 @@ const bindings={OWNER_USER_ID:'owner',SITES_IDENTITY_VERIFIED:'true',TELEGRAM_BO
 const modules=readdirSync(root,{recursive:true}).filter(f=>String(f).endsWith('.js')).map(String).sort((a,b)=>a==='index.js'?-1:b==='index.js'?1:a.localeCompare(b));
 let callbacks=0,typing=0,notices=0,verified=0,ack=false,inflight=0,maxInflight=0;
 let imageReference;
+let fileReference;
 const mediaRequests=[];
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==','base64');
 const photo={file_id:'synthetic_photo',width:1,height:1};
@@ -30,6 +31,7 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
       callbacks++;
       if(payload.data.reaction) {assert.equal(payload.data.message_id,99);assert.equal(payload.data.reaction.current[0].emoji,'👍');}
       else if(payload.data.image) {imageReference=payload.data.image.image_reference;assert.equal(payload.data.text,'');}
+      else if(payload.data.file) {fileReference=payload.data.file.file_reference;assert.equal(payload.data.file.file_name,'synthetic.txt');}
       else assert.equal(payload.data.text,'Synthetic owner text');
       assert.equal(payload.eventId,headers['webhook-id']);
       assert.equal(payload.data.chat_id,'456');assert.equal(payload.cursor,null);
@@ -39,10 +41,11 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
       const status=scenario==='permanent'?410:scenario==='rate-limit'?429:['exhaustion','notice-failure'].includes(scenario)?503:scenario==='retry'&&callbacks===1?503:204;
       return new Response(null,{status,headers:scenario==='rate-limit'?{'retry-after':'60'}:{}});
     }
-    if(url.origin==='https://files.oaiusercontent.com') return new Response(png,{headers:{'Content-Type':'image/png'}});
+    if(url.origin==='https://files.oaiusercontent.com') return new Response(png,{headers:{'Content-Type':'image/png','Content-Length':String(png.length)}});
     assert.equal(url.origin,'https://api.telegram.org');const method=url.pathname.split('/').at(-1);
     if(url.pathname.startsWith('/file/')) {
       mediaRequests.push(url.pathname);
+      if(url.pathname.endsWith('/synthetic.txt')) return new Response('Synthetic document',{headers:{'Content-Type':'text/plain'}});
       assert.equal(url.pathname,'/file/bot123:synthetic/photos/synthetic.png');
       return new Response(png,{headers:{'Content-Type':'image/png'}});
     }
@@ -61,6 +64,7 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
     if(method==='getMe') return Response.json({ok:true,result:bot});
     if(method==='getFile') {
       mediaRequests.push(method);
+      if(body.file_id==='synthetic_text') return Response.json({ok:true,result:{file_id:'synthetic_text',file_path:'documents/synthetic.txt'}});
       assert.equal(body.file_id,photo.file_id);
       return Response.json({ok:true,result:{file_id:photo.file_id,file_unique_id:'synthetic_unique',file_path:'photos/synthetic.png'}});
     }
@@ -101,7 +105,7 @@ try {
   }
   await rpc('tools/list',{},'other');await rpc('tools/list',{},'');
   assert.ok((await rpc('server/discover')).supportedVersions.includes('2026-07-28'));
-  assert.equal((await rpc('tools/list')).tools.length,8);assert.equal((await rpc('events/list')).events.length,3);
+  assert.equal((await rpc('tools/list')).tools.length,9);assert.equal((await rpc('events/list')).events.length,3);
   async function tool(name,args={}) {const result=await rpc('tools/call',{name,arguments:args});assert.ok(!result.isError,
     `${name}: ${JSON.stringify(result)}. Media requests: ${mediaRequests.join(', ')}`);return result.structuredContent;}
   assert.equal((await tool('telegram_get_connection_info')).bot_id,'123');
@@ -173,6 +177,12 @@ try {
     while(callbacks===beforeReaction&&Date.now()<reactionDeadline) await pause(10);
     assert.equal(callbacks,beforeReaction+1);assert.equal(typing,beforeTyping);assert.equal(notices,0);
     await rpc('events/unsubscribe',{name:reactionParams.name,arguments:{},delivery:{mode:'webhook',url:params.delivery.url}});
+    await ingress({update_id:14,message:{...envelope,document:{file_id:'synthetic_text',file_name:'synthetic.txt',mime_type:'text/plain'}}});
+    const fileDeadline=Date.now()+2000;
+    while(!fileReference&&Date.now()<fileDeadline) await pause(10);
+    assert.ok(fileReference);
+    const fileResult=await rpc('tools/call',{name:'telegram_read_file',arguments:{file_reference:fileReference}});
+    assert.equal(fileResult.content[1]?.resource?.text,'Synthetic document');
     const refresh=await rpc('events/subscribe',params);assert.equal(refresh.id,sub.id);
     await rpc('events/unsubscribe',{name:editParams.name,arguments:{},delivery:{mode:'webhook',url:params.delivery.url}});
   }

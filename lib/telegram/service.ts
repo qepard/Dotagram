@@ -8,8 +8,10 @@ import { eventNames, messageId } from './normalize';
 import { issueReference, readReference } from './message-reference';
 import { readImageReference } from './image-reference';
 import { replyFields, replyParameters, validQuote } from './quote';
-import { captionSchema, chatGptFileUrl, detectedImageMime, downloadBytes, fileSchema,
-  MAX_FILE_BYTES, MAX_IMAGE_BYTES, readImageSchema } from './media';
+import { captionSchema, chatGptFileUrl, detectedImageMime, downloadBytes, downloadResponse, fileSchema,
+  mimeType, MAX_PHOTO_BYTES, MAX_IMAGE_BYTES, MAX_TELEGRAM_DOWNLOAD_BYTES, MAX_TELEGRAM_DOCUMENT_BYTES,
+  readFileChunk, readFileSchema, readImageSchema } from './media';
+import { documentUpload } from './document-upload';
 
 // Telegram counts Unicode characters, not UTF-16 code units. Reject unpaired
 // surrogates, whose replacement during transport would change supplied text.
@@ -27,7 +29,7 @@ export const targetResultSchema=z.object({message_id:messageId,chat_id:decimalId
 export const reactionResultSchema=targetResultSchema.extend({emoji:reactionEmoji.nullable()}).strict();
 export const connectionSchema=z.object({bot_id:decimalId,bot_username:z.string(),owner_user_id:decimalId,tools:z.array(z.string()),event_types:z.array(z.string()),replay:z.literal(false),history:z.literal(false),delivery:z.string()}).strict();
 export const toolNames=['telegram_get_connection_info','telegram_send_message','telegram_edit_message','telegram_delete_message',
-  'telegram_set_reaction','telegram_read_image','telegram_send_photo','telegram_send_file'] as const;
+  'telegram_set_reaction','telegram_read_image','telegram_read_file','telegram_send_photo','telegram_send_file'] as const;
 const confirmedMessage=z.object({message_id:messageId,date:z.number().int().positive().max(253402300799),
   from:z.object({id:numericId,is_bot:z.literal(true)}),chat:z.object({id:numericId,type:z.literal('private')}),
   text:z.string().optional(),photo:z.array(z.object({file_id:z.string()})).min(1).optional(),
@@ -93,20 +95,36 @@ export class TelegramService {
     if(message.text!==input.text) throw new Failure('ambiguous_write');
     return this.sentResult(message,principal,input.reply_to_message_id,input.quote?.text);
   }
-  async readImage(value:unknown,principal:string) {
-    const {image_reference}=readImageSchema.parse(value);
-    const fileId=readImageReference(this.env,principal,image_reference,Date.now());
+  private async telegramFile(reference:string,principal:string,max:number) {
+    const fileId=readImageReference(this.env,principal,reference,Date.now());
     await this.identity();
     const file=await this.call(()=>this.bot.api.getFile(fileId));
-    if(file.file_size!==undefined && file.file_size>MAX_IMAGE_BYTES) throw new Failure('file_too_large');
+    if(file.file_size!==undefined && file.file_size>max) throw new Failure('file_too_large');
     const path=file.file_path;
     if(file.file_id!==fileId || !path ||
       !path.split('/').every(part=>/^[A-Za-z0-9._-]+$/.test(part) && part!=='.' && part!=='..')) {
       throw new Failure('invalid_telegram_file');
     }
-    const bytes=await downloadBytes(`https://api.telegram.org/file/bot${this.env.TELEGRAM_BOT_TOKEN}/${path}`,
-      MAX_IMAGE_BYTES,this.transport,this.deadline);
+    return `https://api.telegram.org/file/bot${this.env.TELEGRAM_BOT_TOKEN}/${path}`;
+  }
+  async readImage(value:unknown,principal:string) {
+    const {image_reference}=readImageSchema.parse(value);
+    const url=await this.telegramFile(image_reference,principal,MAX_IMAGE_BYTES);
+    const bytes=await downloadBytes(url,MAX_IMAGE_BYTES,this.transport,this.deadline);
     return {type:'image' as const,data:bytes.toString('base64'),mimeType:detectedImageMime(bytes)};
+  }
+  async readFile(value:unknown,principal:string) {
+    const {file_reference,offset=0}=readFileSchema.parse(value);
+    const url=await this.telegramFile(file_reference,principal,MAX_TELEGRAM_DOWNLOAD_BYTES);
+    const source=await downloadResponse(url,MAX_TELEGRAM_DOWNLOAD_BYTES,this.transport,this.deadline,20000);
+    const {bytes,next}=await readFileChunk(source,offset);
+    const declared=mimeType.safeParse(source.headers.get('Content-Type')?.split(';')[0]);
+    const contentType=declared.success?declared.data:'application/octet-stream';
+    const uri=`telegram-file://attachment/${offset}`;
+    const textual=contentType.startsWith('text/')||pathIsText(url);
+    return {metadata:{offset,bytes:bytes.length,next_offset:next},resource:textual&&offset===0&&next===null?
+      {uri,mimeType:'text/plain',text:new TextDecoder().decode(bytes)}:
+      {uri,mimeType:contentType,blob:bytes.toString('base64')}};
   }
   async sendMedia(value:unknown,principal:string,kind:'photo'|'document') {
     const input=sendMediaSchema.parse(value);
@@ -114,26 +132,36 @@ export class TelegramService {
     encryptionKey(this.env);
     const url=chatGptFileUrl(input.file.download_url);
     await this.identity();
-    const bytes=await downloadBytes(url,MAX_FILE_BYTES,this.transport,this.deadline);
-    const mime=kind==='photo'?detectedImageMime(bytes):undefined;
     const name=input.file.file_name?.replace(/[\\/"\x00-\x1f\x7f]/g,'_').trim();
-    const filename=name && name!=='.' && name!=='..'?name:
-      mime?`image.${mime==='image/jpeg'?'jpg':mime.slice(6)}`:'attachment';
+    const filename=name && name!=='.' && name!=='..'?name:undefined;
     const {ownerId}=binding(this.env);
-    // Use Worker-native multipart. grammY's Node serializer requires a Node
-    // stream, which is not the native request body used in Sites.
-    const form=new FormData();
-    form.set('chat_id',ownerId);
-    form.set(kind,new Blob([new Uint8Array(bytes)],{type:mime??'application/octet-stream'}),filename);
-    if(input.caption!==undefined) form.set('caption',input.caption);
+    const fields:Record<string,string>={chat_id:ownerId};
+    if(input.caption!==undefined) fields.caption=input.caption;
     const reply=replyParameters(input);
-    if(reply) form.set('reply_parameters',JSON.stringify(reply));
+    if(reply) fields.reply_parameters=JSON.stringify(reply);
+    let upload:ReturnType<typeof documentUpload>|undefined;
+    let request:RequestInit;
+    if(kind==='photo') {
+      const bytes=await downloadBytes(url,MAX_PHOTO_BYTES,this.transport,this.deadline);
+      const mime=detectedImageMime(bytes);
+      const form=new FormData();
+      for(const [field,value] of Object.entries(fields)) form.set(field,value);
+      form.set(kind,new Blob([new Uint8Array(bytes)],{type:mime}),filename??`image.${mime==='image/jpeg'?'jpg':mime.slice(6)}`);
+      request={method:'POST',body:form};
+    } else {
+      const source=await downloadResponse(url,MAX_TELEGRAM_DOCUMENT_BYTES,this.transport,this.deadline,50000);
+      upload=documentUpload(source,filename??'attachment',fields);
+      request={method:'POST',body:upload.body,headers:upload.headers};
+    }
     const method=kind==='photo'?'sendPhoto':'sendDocument';
-    const fetchTelegram=telegramClientOptions(this.deadline,this.transport).fetch;
+    const fetchTelegram=telegramClientOptions(this.deadline,this.transport,kind==='document'?50000:undefined).fetch;
     const result=await this.call(async()=>{
-      const response=await fetchTelegram(`https://api.telegram.org/bot${this.env.TELEGRAM_BOT_TOKEN}/${method}`,
-        {method:'POST',body:form});
-      return mediaResult.parse(await response.json());
+      try {
+        const response=await fetchTelegram(`https://api.telegram.org/bot${this.env.TELEGRAM_BOT_TOKEN}/${method}`,request);
+        const result=mediaResult.parse(await response.json());
+        if(result.ok) await upload?.pipe;
+        return result;
+      } finally {upload?.cancel();}
     },true);
     if(!result.ok) throw telegramFailure(result.error_code,true,result.parameters?.retry_after);
     const message=this.confirmed(result.result);
@@ -168,3 +196,4 @@ export class TelegramService {
     await this.call(()=>this.bot.api.sendChatAction(Number(ownerId),'typing'),true);
   }
 }
+const pathIsText=(url:string)=>/\.(?:txt|csv|tsv|md|log|json|xml)$/i.test(url);

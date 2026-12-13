@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { readImageReference } from '../../lib/telegram/image-reference';
-import { chatGptFileUrl, downloadBytes } from '../../lib/telegram/media';
+import { chatGptFileUrl, downloadBytes, FILE_CHUNK_BYTES, readFileChunk } from '../../lib/telegram/media';
 import { normalize, payloadSchema, updatedPayloadSchema } from '../../lib/telegram/normalize';
 import { TelegramService } from '../../lib/telegram/service';
 import { env, update } from '../support/fixtures';
@@ -43,12 +43,14 @@ it('exposes an owner photo without a caption using a signed reference to a size 
   expect(normalize({ ...original, message: { ...message, is_topic_message: true } }, config)).toBeNull();
 });
 
-it('accepts an edited image document and leaves other attachments undelivered', () => {
+it('accepts edited image documents and offers other documents through the file tool', () => {
   const message = { ...envelope, edit_date: 1794000010, caption: 'Synthetic caption',
     document: { file_id: 'document_file', mime_type: 'image/png' } };
   const event = normalize({ update_id: 11, edited_message: message }, config)!;
   expect(updatedPayloadSchema.parse(event.data)).toMatchObject({ text: 'Synthetic caption', image: expect.any(Object) });
-  expect(normalize({ ...original, message: { ...message, document: { ...message.document, mime_type: 'application/pdf' } } }, config)).toBeNull();
+  const file=normalize({ ...original, message: { ...message, document: { ...message.document, mime_type: 'application/pdf' } } }, config)!;
+  expect(file.data.image).toBeUndefined();
+  expect(file.data.file).toMatchObject({mime_type:'application/pdf',file_reference:expect.any(String)});
 });
 
 it('rejects unauthorized image references and arbitrary file URLs before network access', async () => {
@@ -72,4 +74,15 @@ it('bounds streamed bytes and rejects redirects even with a custom transport', a
   expect(transport).toHaveBeenCalledWith(url, expect.objectContaining({ redirect: 'manual', cache: 'no-store' }));
   await expect(downloadBytes(url, 4, async () => Response.redirect('https://example.com'), Infinity))
     .rejects.toThrow('file_download_failed');
+});
+
+it('reads large attachments in exact consecutive chunks without accumulating the file', async () => {
+  const source = new Uint8Array(FILE_CHUNK_BYTES + 2).fill(5);
+  source.set([7, 9], FILE_CHUNK_BYTES);
+  const first = await readFileChunk(new Response(source), 0);
+  expect(first.bytes.length).toBe(FILE_CHUNK_BYTES);
+  expect(first.next).toBe(FILE_CHUNK_BYTES);
+  const final = await readFileChunk(new Response(source), first.next!);
+  expect([...final.bytes]).toEqual([7, 9]);
+  expect(final.next).toBeNull();
 });
