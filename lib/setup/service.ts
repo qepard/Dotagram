@@ -4,6 +4,7 @@ import { Failure, owner, requireConfig, type Env } from '../runtime/config';
 import { botInfoSchema, encryptionKey, numericId, telegramConfig } from '../telegram/config';
 import { telegramClientOptions, type TelegramFetch } from '../telegram/client';
 import { callbackUrl } from '../events/callback';
+import { telegramUpdateTypes } from '../telegram/normalize';
 
 export const emptySetupArgs = z.object({}).strict();
 export const nonceArgs = z.object({nonce:z.string().regex(/^dotagram-verify-[0-9a-f]{32}$/)}).strict();
@@ -50,10 +51,10 @@ class BootstrapApi {
   getWebhookInfo(){return this.call(()=>this.api.getWebhookInfo());}
   getUpdates(){return this.call(()=>this.api.getUpdates({timeout:0,limit:100}));}
   prepareVerification(){return this.call(()=>this.api.setWebhook('',{
-    allowed_updates:['message','edited_message'],drop_pending_updates:false,
+    allowed_updates:[...telegramUpdateTypes],drop_pending_updates:false,
   }),true);}
   setWebhook(url:string,secret:string){return this.call(()=>this.api.setWebhook(url,{
-    secret_token:secret,allowed_updates:['message','edited_message'],max_connections:1,drop_pending_updates:false,
+    secret_token:secret,allowed_updates:[...telegramUpdateTypes],max_connections:1,drop_pending_updates:false,
   }),true);}
 }
 
@@ -80,8 +81,9 @@ export class SetupService {
     const info=parsed.data;
     if(!info.url) return 'absent';
     if(info.url!==this.webhookUrl) return 'another_destination';
-    return !info.has_custom_certificate && info.max_connections===1 && info.allowed_updates?.length===2 &&
-      info.allowed_updates.includes('message') && info.allowed_updates.includes('edited_message')?'matching':'settings_conflict';
+    return !info.has_custom_certificate && info.max_connections===1 &&
+      info.allowed_updates?.length===telegramUpdateTypes.length &&
+      telegramUpdateTypes.every(type=>info.allowed_updates!.includes(type))?'matching':'settings_conflict';
   }
   async inspect():Promise<SetupResult> {
     const bot_info=await this.identity();

@@ -10,16 +10,30 @@ export const messageId=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const updateId=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const unixTime=z.number().int().positive().max(253402300799);
 export const filterSchema=z.object({}).strict();
-export const eventNames=['telegram.message.created','telegram.message.updated'] as const;
+export const eventNames=['telegram.message.created','telegram.message.updated','telegram.message.reaction_changed'] as const;
+export const telegramUpdateTypes=['message','edited_message','message_reaction'] as const;
+const reactionType=z.discriminatedUnion('type',[
+  z.object({type:z.literal('emoji'),emoji:z.string().min(1).max(64)}),
+  z.object({type:z.literal('custom_emoji'),custom_emoji_id:z.string().regex(/^[0-9]{1,32}$/)}),
+  z.object({type:z.literal('paid')}),
+]);
+const reactionPayload=z.object({previous:z.array(reactionType),current:z.array(reactionType)}).strict();
 const common={bot_id:decimalId,chat_id:decimalId,sender_user_id:decimalId,message_id:messageId,update_id:updateId,
   text:z.string(),image:z.object({image_reference:imageReference}).strict().optional(),
-  message_date:z.iso.datetime(),reply_to_message_id:messageId.nullable(),quote:eventQuote.optional()};
+  message_date:z.iso.datetime(),reply_to_message_id:messageId.nullable(),quote:eventQuote.optional(),
+  reaction:reactionPayload.optional()};
 export const payloadSchema=z.object(common).strict();
 export const updatedPayloadSchema=z.object({...common,edit_date:z.iso.datetime()}).strict();
-export const eventDefinitions=()=>eventNames.map(name=>({name,
-  description:name.endsWith('created')?'New owner DM text or image. Call telegram_read_image with image.image_reference to view an attached image.':'Current edited owner DM text or image and caption, without a previous version or diff.',
+export const reactionEventSchema=payloadSchema.extend({text:z.literal(''),reply_to_message_id:z.null(),reaction:reactionPayload});
+const eventDetails=[
+  {description:'New owner DM text or image. Call telegram_read_image with image.image_reference to view an attached image.',schema:payloadSchema},
+  {description:'Current edited owner DM text or image and caption, without a previous version or diff.',schema:updatedPayloadSchema},
+  {description:'Silent reaction change from the Telegram owner. Use the message ID and previous/current reactions as context. Do not send a reply solely because of this event.',schema:reactionEventSchema},
+];
+export const eventDefinitions=()=>eventNames.map((name,index)=>({name,
+  description:eventDetails[index].description,
   delivery:['webhook'],inputSchema:z.toJSONSchema(filterSchema),
-  payloadSchema:z.toJSONSchema(name.endsWith('created')?payloadSchema:updatedPayloadSchema)}));
+  payloadSchema:z.toJSONSchema(eventDetails[index].schema)}));
 export type TelegramEvent={eventId:string;name:typeof eventNames[number];timestamp:string;
   data:z.infer<typeof payloadSchema> & {edit_date?:string};cursor:null};
 
@@ -36,10 +50,27 @@ const upstreamMessage=z.object({message_id:messageId,date:unixTime,edit_date:uni
   sender_chat:z.object({id:z.number().int().safe()}).optional(),message_thread_id:messageId.optional(),
   is_topic_message:z.boolean().optional(),direct_messages_topic:z.object({topic_id:z.number().int().safe()}).optional(),
   is_paid_post:z.boolean().optional()});
-const updateSchema=z.object({update_id:updateId,message:upstreamMessage.optional(),edited_message:upstreamMessage.optional()});
+const upstreamReaction=z.object({
+  chat:z.object({id:z.number().int().safe(),type:z.string()}),message_id:messageId,date:unixTime,
+  user:z.object({id:numericId,is_bot:z.boolean()}).optional(),actor_chat:z.unknown().optional(),
+  old_reaction:z.array(reactionType).max(64),new_reaction:z.array(reactionType).max(64),
+});
+const updateSchema=z.object({update_id:updateId,message:upstreamMessage.optional(),edited_message:upstreamMessage.optional(),
+  message_reaction:upstreamReaction.optional()});
 export function normalize(value:unknown,env:Env,now=Date.now()):TelegramEvent|null {
   const update=updateSchema.parse(value);
-  if(update.message && update.edited_message) throw new Error('invalid_update');
+  if([update.message,update.edited_message,update.message_reaction].filter(Boolean).length>1) throw new Error('invalid_update');
+  const reaction=update.message_reaction;
+  if(reaction) {
+    const {ownerId,botId}=binding(env);
+    if(reaction.chat.type!=='private'||String(reaction.chat.id)!==ownerId||!reaction.user||
+      String(reaction.user.id)!==ownerId||reaction.user.is_bot||reaction.actor_chat!==undefined) return null;
+    const timestamp=new Date(reaction.date*1000).toISOString();
+    return {eventId:`evt_${hash(JSON.stringify(['dotagram-event-v1',botId,update.update_id]))}`,
+      name:eventNames[2],timestamp,cursor:null,data:{bot_id:botId,chat_id:ownerId,sender_user_id:ownerId,
+        message_id:reaction.message_id,update_id:update.update_id,text:'',reply_to_message_id:null,message_date:timestamp,
+        reaction:{previous:reaction.old_reaction,current:reaction.new_reaction}}};
+  }
   const m=update.message??update.edited_message;
   if(!m) return null;
   const {ownerId,botId}=binding(env);
