@@ -127,6 +127,7 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   await processing;
   if(workers.some(result=>result.status==='rejected')) throw new Failure('delivery_storage_failed');
   const processed=outcomes.length;
+  if(event.name==='telegram.message.reaction_changed') return {processed};
   if(clock()>=noticeDeadline || outcomes.some(result=>result.state==='delivered'||result.state==='suppressed')) return {processed};
   const failed=outcomes.filter(result=>result.state==='failed' && result.attempts>0);
   if(!failed.length) return {processed};

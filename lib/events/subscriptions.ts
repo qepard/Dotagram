@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { filterSchema } from '../telegram/normalize';
+import { eventNames, filterSchema } from '../telegram/normalize';
 import { binding, encryptionKey } from '../telegram/config';
 import { Failure, requireConfig, type Env } from '../runtime/config';
 import { canonical, encrypt, hash } from '../runtime/crypto';
@@ -13,15 +13,12 @@ const subscribeFields={
   delivery:z.object({mode:z.literal('webhook'),url:z.string().url().max(2048),secret:z.string().max(100)}).strict(),
   cursor:z.null().optional(), ttlMs:z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
   _meta:z.record(z.string(),z.unknown()).optional()};
-export const subscribeSchema=z.discriminatedUnion('name',[
-  z.object({...subscribeFields,name:z.literal('telegram.message.created'),arguments:filterSchema}).strict(),
-  z.object({...subscribeFields,name:z.literal('telegram.message.updated'),arguments:filterSchema}).strict(),
-]);
+const eventArguments={name:z.enum(eventNames),arguments:filterSchema};
+export const subscribeSchema=z.object({...subscribeFields,...eventArguments}).strict();
 const unsubscribeFields={delivery:z.object({mode:z.literal('webhook'),url:z.string().url().max(2048)}).strict(),
   _meta:z.record(z.string(),z.unknown()).optional()};
 const unsubscribeSchema=z.union([
-  z.object({...unsubscribeFields,name:z.literal('telegram.message.created'),arguments:filterSchema}).strict(),
-  z.object({...unsubscribeFields,name:z.literal('telegram.message.updated'),arguments:filterSchema}).strict(),
+  z.object({...unsubscribeFields,...eventArguments}).strict(),
   // Owner-scoped ID convenience alongside canonical unsubscribe.
   z.object({id:z.string().max(100),_meta:z.record(z.string(),z.unknown()).optional()}).strict(),
 ]);

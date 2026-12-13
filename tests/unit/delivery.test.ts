@@ -54,6 +54,19 @@ it('does not type for edits or when no subscribers exist',async()=>{
   await deliverEvent(f.e,event,2000,f.deps);expect(f.cb.post).toHaveBeenCalledOnce();expect(f.deps.processing).not.toHaveBeenCalled();
   await deliverEvent(f.e,f.event,2000,f.deps);expect(f.deps.notice).not.toHaveBeenCalled();
 });
+it('passes only the owner reaction and does not type or send failure notices for it',async()=>{
+  const f=await fixture(1,'telegram.message.reaction_changed');
+  const post=vi.spyOn(f.cb,'post').mockResolvedValue(new Response(null,{status:400}));
+  const change={chat:{id:456,type:'private'},user:{id:456,is_bot:false},message_id:99,date:1794000010,
+    old_reaction:[{type:'emoji',emoji:'👍'}],new_reaction:[{type:'custom_emoji',custom_emoji_id:'765'}]};
+  expect(normalize({update_id:9,message_reaction:{...change,user:{id:457,is_bot:false}}},f.e)).toBeNull();
+  const event=normalize({update_id:10,message_reaction:change},f.e)!;
+  expect(event.data).toMatchObject({message_id:99,reaction:{previous:change.old_reaction,current:change.new_reaction}});
+  await deliverEvent(f.e,event,2000,f.deps);
+  expect(post).toHaveBeenCalledOnce();
+  expect(f.deps.processing).not.toHaveBeenCalled();
+  expect(f.deps.notice).not.toHaveBeenCalled();
+});
 it('preserves accepted delivery when finalization fails; fails closed on claim errors',async()=>{
   const f=await fixture();const post=vi.spyOn(f.cb,'post').mockResolvedValue(new Response(null,{status:204}));
   const prepare=f.e.DB.prepare.bind(f.e.DB);f.e.DB.prepare=((sql:string)=>{

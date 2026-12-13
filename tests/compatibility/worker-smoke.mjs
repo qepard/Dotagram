@@ -28,7 +28,8 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
       const raw=await request.text(),headers=Object.fromEntries(request.headers),payload=new Webhook(secret).verify(raw,headers);
       if(payload.type==='verification') {verified++;return Response.json({challenge:payload.challenge});}
       callbacks++;
-      if(payload.data.image) {imageReference=payload.data.image.image_reference;assert.equal(payload.data.text,'');}
+      if(payload.data.reaction) {assert.equal(payload.data.message_id,99);assert.equal(payload.data.reaction.current[0].emoji,'👍');}
+      else if(payload.data.image) {imageReference=payload.data.image.image_reference;assert.equal(payload.data.text,'');}
       else assert.equal(payload.data.text,'Synthetic owner text');
       assert.equal(payload.eventId,headers['webhook-id']);
       assert.equal(payload.data.chat_id,'456');assert.equal(payload.cursor,null);
@@ -100,7 +101,7 @@ try {
   }
   await rpc('tools/list',{},'other');await rpc('tools/list',{},'');
   assert.ok((await rpc('server/discover')).supportedVersions.includes('2026-07-28'));
-  assert.equal((await rpc('tools/list')).tools.length,8);assert.equal((await rpc('events/list')).events.length,2);
+  assert.equal((await rpc('tools/list')).tools.length,8);assert.equal((await rpc('events/list')).events.length,3);
   async function tool(name,args={}) {const result=await rpc('tools/call',{name,arguments:args});assert.ok(!result.isError,
     `${name}: ${JSON.stringify(result)}. Media requests: ${mediaRequests.join(', ')}`);return result.structuredContent;}
   assert.equal((await tool('telegram_get_connection_info')).bot_id,'123');
@@ -163,6 +164,15 @@ try {
       assert.equal(sentMedia.reply_to_message_id,20);
       await tool('telegram_delete_message',{message_reference:sentMedia.message_reference});
     }
+    const reactionParams={...params,name:'telegram.message.reaction_changed'};
+    await rpc('events/subscribe',reactionParams);
+    const beforeReaction=callbacks, beforeTyping=typing;
+    await ingress({update_id:13,message_reaction:{chat:envelope.chat,user:envelope.from,message_id:99,date:1794000100,
+      old_reaction:[],new_reaction:[{type:'emoji',emoji:'👍'}]}});
+    const reactionDeadline=Date.now()+2000;
+    while(callbacks===beforeReaction&&Date.now()<reactionDeadline) await pause(10);
+    assert.equal(callbacks,beforeReaction+1);assert.equal(typing,beforeTyping);assert.equal(notices,0);
+    await rpc('events/unsubscribe',{name:reactionParams.name,arguments:{},delivery:{mode:'webhook',url:params.delivery.url}});
     const refresh=await rpc('events/subscribe',params);assert.equal(refresh.id,sub.id);
     await rpc('events/unsubscribe',{name:editParams.name,arguments:{},delivery:{mode:'webhook',url:params.delivery.url}});
   }
