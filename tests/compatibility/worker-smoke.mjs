@@ -9,8 +9,10 @@ const scenario=process.argv.find(v=>v.startsWith('--scenario='))?.split('=')[1]?
 assert.ok(['success','retry','exhaustion','permanent','rate-limit','timeout','interrupt','fanout','duplicate','notice-failure'].includes(scenario));
 const root=resolve('dist/server'),secret=`whsec_${Buffer.alloc(32,7).toString('base64')}`;
 const bot={id:123,is_bot:true,first_name:'Synthetic',username:'synthetic_bot',can_join_groups:false,can_read_all_group_messages:false,supports_inline_queries:false};
+const forum={id:-100987654321,type:'supergroup',is_forum:true};
 const bindings={OWNER_USER_ID:'owner',SITES_IDENTITY_VERIFIED:'true',TELEGRAM_BOT_TOKEN:'123:synthetic',TELEGRAM_BOT_INFO:JSON.stringify(bot),
-  TELEGRAM_OWNER_USER_ID:'456',TELEGRAM_WEBHOOK_SECRET:'synthetic_secret',SUBSCRIPTION_ENCRYPTION_KEY:Buffer.alloc(32,5).toString('base64'),CALLBACK_ALLOWED_ORIGINS:'https://receiver.example.com'};
+  TELEGRAM_OWNER_USER_ID:'456',TELEGRAM_TOPIC_CHAT_ID:String(forum.id),TELEGRAM_WEBHOOK_SECRET:'synthetic_secret',
+  SUBSCRIPTION_ENCRYPTION_KEY:Buffer.alloc(32,5).toString('base64'),CALLBACK_ALLOWED_ORIGINS:'https://receiver.example.com'};
 const modules=readdirSync(root,{recursive:true}).filter(f=>String(f).endsWith('.js')).map(String).sort((a,b)=>a==='index.js'?-1:b==='index.js'?1:a.localeCompare(b));
 let callbacks=0,typing=0,notices=0,verified=0,ack=false,inflight=0,maxInflight=0;
 let imageReference;
@@ -34,7 +36,10 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
       else if(payload.data.file) {fileReference=payload.data.file.file_reference;assert.equal(payload.data.file.file_name,'synthetic.txt');}
       else assert.equal(payload.data.text,'Synthetic owner text');
       assert.equal(payload.eventId,headers['webhook-id']);
-      assert.equal(payload.data.chat_id,'456');assert.equal(payload.cursor,null);
+      if(payload.data.topic) {
+        assert.equal(payload.data.chat_id,String(forum.id));assert.equal(url.pathname,`/thread-${payload.data.topic.topic_id}`);
+      } else assert.equal(payload.data.chat_id,'456');
+      assert.equal(payload.cursor,null);
       await gate;assert.ok(ack);
       if(scenario==='timeout'||scenario==='interrupt') {await pause(8000);return new Response(null,{status:503});}
       if(scenario==='fanout') {inflight++;maxInflight=Math.max(maxInflight,inflight);await pause(100);inflight--;}
@@ -62,11 +67,25 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
     }
     const body=await request.json();
     if(method==='getMe') return Response.json({ok:true,result:bot});
+    if(method==='getChat'||method==='getChatMember'||method.endsWith('ForumTopic')) {
+      assert.equal(body.chat_id,forum.id);
+      if(method==='getChat') return Response.json({ok:true,result:forum});
+      if(method==='getChatMember') return Response.json({ok:true,result:{status:'administrator',can_manage_topics:true}});
+      if(method==='createForumTopic') return Response.json({ok:true,result:{message_thread_id:51,name:body.name}});
+      assert.equal(body.message_thread_id,51);
+      return Response.json({ok:true,result:true});
+    }
     if(method==='getFile') {
       mediaRequests.push(method);
       if(body.file_id==='synthetic_text') return Response.json({ok:true,result:{file_id:'synthetic_text',file_path:'documents/synthetic.txt'}});
       assert.equal(body.file_id,photo.file_id);
       return Response.json({ok:true,result:{file_id:photo.file_id,file_unique_id:'synthetic_unique',file_path:'photos/synthetic.png'}});
+    }
+    if(body.chat_id===forum.id){
+      assert.ok([51,52].includes(body.message_thread_id));
+      if(method==='sendChatAction') return Response.json({ok:true,result:true});
+      assert.equal(method,'sendMessage');
+      return Response.json({ok:true,result:{...sent(body.text),chat:forum,message_thread_id:body.message_thread_id}});
     }
     assert.equal(body.chat_id,456);
     if(method==='sendChatAction') {assert.ok(callbacks>0);assert.equal(body.action,'typing');typing++;return Response.json({ok:true,result:true});}
@@ -107,7 +126,7 @@ try {
   }
   await rpc('tools/list',{},'other');await rpc('tools/list',{},'');
   assert.ok((await rpc('server/discover')).supportedVersions.includes('2026-07-28'));
-  assert.equal((await rpc('tools/list')).tools.length,9);assert.equal((await rpc('events/list')).events.length,3);
+  assert.equal((await rpc('tools/list')).tools.length,10);assert.equal((await rpc('events/list')).events.length,3);
   async function tool(name,args={}) {const result=await rpc('tools/call',{name,arguments:args});assert.ok(!result.isError,
     `${name}: ${JSON.stringify(result)}. Media requests: ${mediaRequests.join(', ')}`);return result.structuredContent;}
   assert.equal((await tool('telegram_get_connection_info')).bot_id,'123');
@@ -185,6 +204,20 @@ try {
     assert.ok(fileReference);
     const fileResult=await rpc('tools/call',{name:'telegram_read_file',arguments:{file_reference:fileReference}});
     assert.equal(fileResult.content[1]?.resource?.text,'Synthetic document');
+    const topic=await tool('telegram_manage_topic',{action:'create',name:'Synthetic topic'});
+    assert.equal(topic.topic_id,51);
+    for (const [action,name] of [['rename','Renamed synthetic topic'],['close',undefined],['reopen',undefined]])
+      await tool('telegram_manage_topic',{action,topic_reference:topic.topic_reference,name});
+    const sentToTopic=await tool('telegram_send_message',{text:'Synthetic topic response',topic_reference:topic.topic_reference});
+    assert.equal(sentToTopic.chat_id,String(forum.id));assert.equal(sentToTopic.topic_id,51);
+    for(const thread of [51,52]) await rpc('events/subscribe',{...params,arguments:{topic_id:thread},
+      delivery:{...params.delivery,url:`https://receiver.example.com/thread-${thread}`}});
+    const beforeTopics=callbacks;
+    for(const thread of [51,52]) await ingress({update_id:thread,message:{...update.message,message_id:500+thread,
+      chat:forum,message_thread_id:thread,is_topic_message:true}});
+    const topicDeadline=Date.now()+2000;
+    while(callbacks<beforeTopics+2&&Date.now()<topicDeadline) await pause(10);
+    assert.equal(callbacks,beforeTopics+2);
     const refresh=await rpc('events/subscribe',params);assert.equal(refresh.id,sub.id);
     await rpc('events/unsubscribe',{name:editParams.name,arguments:{},delivery:{mode:'webhook',url:params.delivery.url}});
   }

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { boundedBytes, Failure } from '../runtime/config';
 import type { TelegramFetch } from './client';
 import { imageReference } from './image-reference';
+import { topicFields } from './topic';
 
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 export const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
@@ -9,10 +10,11 @@ export const MAX_TELEGRAM_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 export const MAX_TELEGRAM_DOCUMENT_BYTES = 50 * 1024 * 1024;
 export const FILE_CHUNK_BYTES = 1024 * 1024;
 export const imageMime = z.enum(['image/jpeg', 'image/png', 'image/webp']);
-export const readImageSchema = z.object({ image_reference: imageReference }).strict();
+export const readImageSchema = z.object({ image_reference: imageReference,...topicFields }).strict();
 export const readFileSchema = z.object({
   file_reference: imageReference,
   offset: z.number().int().min(0).max(MAX_TELEGRAM_DOWNLOAD_BYTES).optional(),
+  ...topicFields,
 }).strict();
 export const mimeType = z.string().regex(/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/).max(128);
 export const captionSchema = z.string().max(2048)
