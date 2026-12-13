@@ -7,16 +7,17 @@ import { createBot, telegramClientOptions, type TelegramFetch } from './client';
 import { eventNames, messageId } from './normalize';
 import { issueReference, readReference } from './message-reference';
 import { readImageReference } from './image-reference';
+import { replyFields, replyParameters, validQuote } from './quote';
 import { captionSchema, chatGptFileUrl, detectedImageMime, downloadBytes, fileSchema,
   MAX_FILE_BYTES, MAX_IMAGE_BYTES, readImageSchema } from './media';
 
 // Telegram counts Unicode characters, not UTF-16 code units. Reject unpaired
 // surrogates, whose replacement during transport would change supplied text.
 export const textSchema=z.string().min(1).max(8192).refine(s=>Array.from(s).length<=4096 && s.isWellFormed(), 'Use 1–4096 Unicode characters').meta({maxLength:4096});
-export const sendSchema=z.object({text:textSchema,reply_to_message_id:messageId.optional()}).strict();
+export const sendSchema=z.object({text:textSchema,reply_to_message_id:messageId.optional(),...replyFields}).strict().refine(validQuote);
 export const sendMediaSchema=z.object({
-  file:fileSchema,caption:captionSchema.optional(),reply_to_message_id:messageId.optional(),
-}).strict();
+  file:fileSchema,caption:captionSchema.optional(),reply_to_message_id:messageId.optional(),...replyFields,
+}).strict().refine(validQuote);
 export const targetSchema=z.object({message_reference:z.string().min(1).max(2048)}).strict();
 export const editSchema=targetSchema.extend({text:textSchema}).strict();
 export const reactionEmoji=z.enum(['👍','👎','❤','🔥','🥰','👏','😁','🤔','🤯','😱','🤬','😢','🎉','🤩','🤮','💩','🙏','👌','🕊','🤡','🥱','🥴','😍','🐳','❤‍🔥','🌚','🌭','💯','🤣','⚡','🍌','🏆','💔','🤨','😐','🍓','🍾','💋','🖕','😈','😴','😭','🤓','👻','👨‍💻','👀','🎃','🙈','😇','😨','🤝','✍','🤗','🫡','🎅','🎄','☃','💅','🤪','🗿','🆒','💘','🙉','🦄','😘','💊','🙊','😎','👾','🤷‍♂','🤷','🤷‍♀','😡']);
@@ -31,7 +32,7 @@ const confirmedMessage=z.object({message_id:messageId,date:z.number().int().posi
   from:z.object({id:numericId,is_bot:z.literal(true)}),chat:z.object({id:numericId,type:z.literal('private')}),
   text:z.string().optional(),photo:z.array(z.object({file_id:z.string()})).min(1).optional(),
   document:z.object({file_id:z.string()}).optional(),caption:z.string().optional(),
-  reply_to_message:z.object({message_id:messageId}).optional()});
+  reply_to_message:z.object({message_id:messageId}).optional(),quote:z.object({text:z.string()}).optional()});
 const mediaResult=z.discriminatedUnion('ok',[
   z.object({ok:z.literal(true),result:z.unknown()}),
   z.object({ok:z.literal(false),error_code:z.number().int(),
@@ -72,9 +73,10 @@ export class TelegramService {
       (target!==undefined && parsed.data.message_id!==target)) throw new Failure('ambiguous_write');
     return parsed.data;
   }
-  private sentResult(message:z.infer<typeof confirmedMessage>,principal:string,replyTo?:number) {
+  private sentResult(message:z.infer<typeof confirmedMessage>,principal:string,replyTo?:number,quote?:string) {
     const {ownerId}=binding(this.env);
-    if(replyTo!==undefined && message.reply_to_message?.message_id!==replyTo) throw new Failure('ambiguous_write');
+    if((replyTo!==undefined && message.reply_to_message?.message_id!==replyTo) ||
+      (quote!==undefined && message.quote?.text!==quote)) throw new Failure('ambiguous_write');
     const sentAt=new Date(message.date*1000).toISOString();
     return {message_id:message.message_id,chat_id:ownerId,sent_at:sentAt,reply_to_message_id:message.reply_to_message?.message_id??null,
       message_reference:issueReference(this.env,principal,message.message_id,sentAt)};
@@ -86,10 +88,10 @@ export class TelegramService {
     await this.identity();
     const {ownerId}=binding(this.env);
     const raw=await this.call(()=>this.bot.api.sendMessage(Number(ownerId),input.text,
-      input.reply_to_message_id?{reply_parameters:{message_id:input.reply_to_message_id,allow_sending_without_reply:false}}:{}),true);
+      {reply_parameters:replyParameters(input)}),true);
     const message=this.confirmed(raw);
     if(message.text!==input.text) throw new Failure('ambiguous_write');
-    return this.sentResult(message,principal,input.reply_to_message_id);
+    return this.sentResult(message,principal,input.reply_to_message_id,input.quote?.text);
   }
   async readImage(value:unknown,principal:string) {
     const {image_reference}=readImageSchema.parse(value);
@@ -124,9 +126,8 @@ export class TelegramService {
     form.set('chat_id',ownerId);
     form.set(kind,new Blob([new Uint8Array(bytes)],{type:mime??'application/octet-stream'}),filename);
     if(input.caption!==undefined) form.set('caption',input.caption);
-    if(input.reply_to_message_id!==undefined) {
-      form.set('reply_parameters',JSON.stringify({message_id:input.reply_to_message_id,allow_sending_without_reply:false}));
-    }
+    const reply=replyParameters(input);
+    if(reply) form.set('reply_parameters',JSON.stringify(reply));
     const method=kind==='photo'?'sendPhoto':'sendDocument';
     const fetchTelegram=telegramClientOptions(this.deadline,this.transport).fetch;
     const result=await this.call(async()=>{
@@ -137,7 +138,7 @@ export class TelegramService {
     if(!result.ok) throw telegramFailure(result.error_code,true,result.parameters?.retry_after);
     const message=this.confirmed(result.result);
     if(!message[kind] || (message.caption??'')!==(input.caption??'')) throw new Failure('ambiguous_write');
-    return this.sentResult(message,principal,input.reply_to_message_id);
+    return this.sentResult(message,principal,input.reply_to_message_id,input.quote?.text);
   }
   async edit(value:unknown,principal:string) {
     const input=editSchema.parse(value), ref=readReference(this.env,principal,input.message_reference);
