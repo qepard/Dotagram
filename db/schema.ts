@@ -17,3 +17,8 @@ export const topicContext = sqliteTable('topic_context', {
   expiresAt:integer('expires_at').notNull(), content:text('content').notNull(),
 }, table=>[index('topic_context_scope_message').on(table.scope,table.messageId),
   index('topic_context_expiry').on(table.expiresAt)]);
+export const replyStatus = sqliteTable('reply_status', {
+  key:text('key').primaryKey(), state:text('state').notNull(),
+  bannerId:integer('banner_id'), bannerStage:text('banner_stage'), attempted:integer('attempted').notNull(),
+  lockToken:text('lock_token'), lockUntil:integer('lock_until').notNull(), expiresAt:integer('expires_at').notNull(),
+}, table=>[index('reply_status_expiry').on(table.expiresAt)]);

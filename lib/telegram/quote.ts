@@ -33,10 +33,10 @@ export function normalizeQuote(value: unknown) {
   return { ...quote, ...(supported?.length ? { entities: supported } : {}) };
 }
 
-export function validQuote(input: { reply_to_message_id?: number; quote?: z.infer<typeof replyFields.quote> }) {
+export function validQuote(input: { reply_to_message_id?: number; response_reference?:string; quote?: z.infer<typeof replyFields.quote> }) {
   if (!input.quote) return true;
   const { text, entities } = input.quote;
-  return input.reply_to_message_id !== undefined &&
+  return (input.reply_to_message_id !== undefined || input.response_reference!==undefined) &&
     (entities?.every(item => item.offset + item.length <= text.length) ?? true);
 }
 

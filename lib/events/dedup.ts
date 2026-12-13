@@ -31,6 +31,13 @@ export async function ownsClaim(env:Env,claim:Claim,now:number) {
     AND state='processing' AND claim_expires_at>? AND expires_at>?`)
     .bind(claim.key,claim.token,now,now).first();
 }
+export async function beginOnce(env:Env,eventId:string,scope:string,now:number) {
+  const result=await env.DB.prepare(`INSERT INTO event_dedup(key,state,claim_token,claim_expires_at,expires_at)
+    VALUES (?,'delivered',NULL,0,?) ON CONFLICT(key) DO UPDATE SET state='delivered',
+    claim_token=NULL,claim_expires_at=0,expires_at=excluded.expires_at WHERE event_dedup.expires_at<=?`)
+    .bind(deliveryKey(env,eventId,scope),now+DEDUP_MS,now).run();
+  return !!result.meta.changes;
+}
 
 export async function finishDelivery(env:Env,claim:Claim,state:'delivered'|'failed',now:number) {
   // A stale invocation cannot finish a newer claim. Failed attempts keep the

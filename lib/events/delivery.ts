@@ -3,13 +3,17 @@ import { decrypt } from '../runtime/crypto';
 import { cleanup, type Subscription } from '../storage';
 import { TelegramService } from '../telegram/service';
 import { binding } from '../telegram/config';
-import { typing, failureReply } from '../telegram/feedback';
+import { failureReply } from '../telegram/feedback';
 import { responseWasSent } from '../telegram/response-status';
-import { eventDestination, type Destination } from '../telegram/topic';
+import { eventDestination } from '../telegram/topic';
+import { issueResponseReference } from '../telegram/response-reference';
+import { beginReplyStatus } from '../telegram/reply-status';
+import { maintainReplyStatus } from '../telegram/status-lifecycle';
+import { retryButton } from '../telegram/retry';
 import { readTopicContext, rememberTopicMessage } from '../telegram/topic-context';
 import { filterSchema, matchesEvent, type TelegramEvent } from '../telegram/normalize';
 import { CallbackClient } from './callback';
-import { claimDelivery, finishDelivery, ownsClaim, type Claim } from './dedup';
+import { beginOnce, claimDelivery, finishDelivery, ownsClaim, type Claim } from './dedup';
 import { DELIVERY_MS, NOTICE_MS, MAX_ATTEMPTS, MIN_ATTEMPT_MS, TELEGRAM_CALL_MS, retryDelay } from './budget';
 
 export interface DeliveryDependencies {
@@ -17,7 +21,6 @@ export interface DeliveryDependencies {
   callbacks?: CallbackClient;
   notice?: (event:TelegramEvent,text:string,deadline:number,retry:boolean)=>Promise<unknown>;
   processing?: (deadline:number)=>Promise<void>;
-  acknowledge?: (target:Destination,id:number,deadline:number)=>Promise<void>;
   clock?: ()=>number;
   sleep?: (ms:number)=>Promise<void>;
 }
@@ -34,6 +37,7 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   const {botId,ownerId}=binding(env);
   if(event.data.bot_id!==botId || event.data.sender_user_id!==ownerId) throw new Failure('installation_mismatch');
   const destination=eventDestination(env,event.data);
+  const source={...destination,messageId:event.data.message_id};
   const callbacks=deps.callbacks??new CallbackClient(env.CALLBACK_ALLOWED_ORIGINS);
   const deadline=acceptedAt+DELIVERY_MS, noticeDeadline=deadline+NOTICE_MS;
   await cleanup(env,clock());
@@ -57,13 +61,26 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   const targets=rows.results.filter(row=>inScope(event.name,row.args));
   const {retry_ack,...webhookEvent}=event;
   if(retry_ack) await new TelegramService(env,noticeDeadline).acknowledgeRetry(retry_ack).catch(()=>{});
-  let payloadEvent=webhookEvent;
+  const managed=event.name==='telegram.message.created'&&targets.length>0;
+  const controller=new AbortController();
+  let statusLoop:Promise<void>|undefined;
+  if(managed) {
+    let first:boolean;
+    try {first=await beginOnce(env,event.eventId,'telegram-owner-message',clock());}
+    catch {throw new Failure('delivery_storage_failed');}
+    if(!first) return {processed:0};
+    if(!deps.processing) {
+      await beginReplyStatus(env,source,clock());
+      statusLoop=maintainReplyStatus(env,source,acceptedAt,noticeDeadline,controller.signal).catch(()=>{});
+    }
+  }
+  let payloadEvent=managed?{...webhookEvent,data:{...event.data,response_reference:issueResponseReference(env,source)}}:webhookEvent;
   if(topic) {
     try {
       await rememberTopicMessage(env,destination,event.data.message_id,{role:'owner',
         text:event.data.text||(event.data.file?'[Telegram attachment]':'')},Date.parse(event.timestamp),clock());
       const context=await readTopicContext(env,destination,event.data.message_id,clock());
-      payloadEvent={...webhookEvent,data:{...event.data,topic:{...topic,context}}};
+      payloadEvent={...payloadEvent,data:{...payloadEvent.data,topic:{...topic,context}}};
     } catch { /* Context is optional. Do not lose the incoming message if storage is unavailable. */ }
   }
   const payload=JSON.stringify(payloadEvent);
@@ -75,23 +92,6 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   let index=0;
   const outcomes:Outcome[]=[];
   let processing:Promise<void>|undefined;
-  let receipt:Promise<void>|undefined;
-
-  async function markReceipt() {
-    const id=event.data.message_id;
-    const key=`telegram-delivery-receipt:${botId}:${destination.chatId}:${id}`;
-    const claim=await claimDelivery(env,key,'telegram-receipt',clock());
-    if(!claim) return;
-    try {
-      // Suppress a second attempt even if Telegram returns an uncertain result.
-      await finishDelivery(env,claim,'delivered',clock());
-      const end=Math.min(noticeDeadline,clock()+TELEGRAM_CALL_MS);
-      if(clock()>=end) return;
-      const acknowledge=deps.acknowledge??((target,messageId,deadline)=>
-        new TelegramService(env,deadline).acknowledgeDelivery(target,messageId));
-      await acknowledge(destination,id,end);
-    } catch { /* A missing reaction must not affect callback delivery. */ }
-  }
 
   async function run(id:string,claim:Claim):Promise<Outcome> {
     let attempts=0;
@@ -129,19 +129,11 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
         // A body cleanup failure must not turn confirmed acceptance into a retry.
         try { void response.body?.cancel().catch(()=>{}); } catch { /* Status is already known. */ }
         if(response.ok) {
-          if(!receipt && event.name==='telegram.message.created' && clock()<noticeDeadline) {
-            receipt=markReceipt().catch(()=>{});
-          }
-          if(!processing && event.name==='telegram.message.created' && clock()<noticeDeadline) {
-            const update=deps.processing??(end=>typing(env,end,destination));
+          if(deps.processing && !processing && event.name==='telegram.message.created' && clock()<noticeDeadline) {
+            const update=deps.processing;
             processing=(async()=>{
-              do {
-                if(await responseWasSent(env,event.data.message_id,clock(),destination)) break;
-                try {await update(Math.min(noticeDeadline,clock()+TELEGRAM_CALL_MS));}
-                catch { break; }
-                if(deps.processing||clock()+4000>=noticeDeadline) break;
-                await sleep(4000);
-              } while(clock()<noticeDeadline);
+              if(await responseWasSent(env,event.data.message_id,clock(),destination)) return;
+              await update(Math.min(noticeDeadline,clock()+TELEGRAM_CALL_MS)).catch(()=>{});
             })();
           }
           return result('delivered');
@@ -179,26 +171,35 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   // All callbacks share one deadline and at most four run concurrently. A storage
   // failure loses this invocation; there is deliberately no later recovery job.
   const workers=await Promise.allSettled(Array.from({length:Math.min(4,targets.length)},worker));
-  await Promise.all([processing,receipt]);
-  if(workers.some(result=>result.status==='rejected')) throw new Failure('delivery_storage_failed');
-  const processed=outcomes.length;
-  if(event.name==='telegram.message.reaction_changed') return {processed};
-  if(clock()>=noticeDeadline || outcomes.some(result=>result.state==='delivered'||result.state==='suppressed')) return {processed};
-  const failed=outcomes.filter(result=>(result.state==='failed'||result.state==='uncertain') && result.attempts>0);
-  if(!failed.length) return {processed};
-  // An unsubscribe/expiry observed after fanout is an intentional cancellation.
-  let eligible=false;
-  for(const result of failed) if(active(await current(result.id))) {eligible=true;break;}
-  if(!eligible || clock()>=noticeDeadline) return {processed};
-  const attempts=Math.max(...failed.map(result=>result.attempts));
-  const rejected=failed.every(result=>result.state==='failed');
-  const retry=rejected&&!event.data.topic;
-  const text=retry?'ChatGPT отклонил запуск. Нажмите «Повторить», чтобы отправить исходное сообщение ещё раз.':
-    rejected?'ChatGPT отклонил запуск. Отправьте сообщение ещё раз для нового запуска.':
-    `Dotagram couldn't confirm delivery to ChatGPT${attempts>1?' after several attempts':''}. The request was not resent.`;
-  const send=deps.notice??((message,body,end,canRetry)=>failureReply(env,message,body,end,canRetry));
+  await processing;
   try {
-    await send(event,text,Math.min(noticeDeadline,clock()+NOTICE_MS),retry);
-  } catch { /* One best-effort notice; never retry an uncertain Telegram write. */ }
-  return {processed};
+    if(workers.some(result=>result.status==='rejected')) throw new Failure('delivery_storage_failed');
+    const processed=outcomes.length;
+    if(event.name==='telegram.message.reaction_changed') return {processed};
+    if(clock()>=noticeDeadline || outcomes.some(result=>result.state==='delivered'||result.state==='suppressed')) return {processed};
+    const failed=outcomes.filter(result=>(result.state==='failed'||result.state==='uncertain') && result.attempts>0);
+    if(!failed.length) return {processed};
+    // An unsubscribe or expiry after fanout is an intentional cancellation.
+    let eligible=false;
+    for(const result of failed) if(active(await current(result.id))) {eligible=true;break;}
+    if(!eligible || clock()>=noticeDeadline) return {processed};
+    const attempts=Math.max(...failed.map(result=>result.attempts));
+    const rejected=failed.every(result=>result.state==='failed');
+    const retry=rejected&&!event.data.topic;
+    if(statusLoop&&!deps.notice) {
+      if(rejected) {
+        controller.abort();
+        const markup=retry?{inline_keyboard:[[{text:'Повторить',callback_data:retryButton(env,source.messageId)}]]}:undefined;
+        await new TelegramService(env,noticeDeadline).publishStatus(source,'failed',markup).catch(()=>{});
+      }
+      return {processed};
+    }
+    const text=retry?'ChatGPT отклонил запуск. Нажмите «Повторить», чтобы отправить исходное сообщение ещё раз.':
+      rejected?'ChatGPT отклонил запуск. Отправьте сообщение ещё раз для нового запуска.':
+      `Dotagram couldn't confirm delivery to ChatGPT${attempts>1?' after several attempts':''}. The request was not resent.`;
+    const send=deps.notice??((message,body,end,canRetry)=>failureReply(env,message,body,end,canRetry));
+    try {await send(event,text,Math.min(noticeDeadline,clock()+NOTICE_MS),retry);}
+    catch { /* One best-effort notice. */ }
+    return {processed};
+  } finally {await statusLoop;}
 }
