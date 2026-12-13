@@ -19,6 +19,7 @@ let callbacks=0,typing=0,notices=0,verified=0,ack=false,inflight=0,maxInflight=0
 let imageReference;
 let fileReference;
 const receivedTopics=[];
+const topicWrites=[];
 const banners=new Map(),statusActions=[];
 let nextBanner=800;
 const statusTexts=['Готовлю ответ…','Не удалось запустить ответ'];
@@ -74,12 +75,32 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
     }
     const body=await request.json();
     if(method==='getMe') return Response.json({ok:true,result:bot});
+    if(method==='getForumTopicIconStickers')
+      return Response.json({ok:true,result:[{custom_emoji_id:'765',emoji:'⭐'}]});
+    if(method==='pinChatMessage'||method==='unpinChatMessage') {
+      assert.equal(body.chat_id,forum.id);assert.equal(body.message_id,99);
+      topicWrites.push(method);
+      return Response.json({ok:true,result:true});
+    }
     if(method==='getChat'||method==='getChatMember'||method.endsWith('ForumTopic')) {
       assert.equal(body.chat_id,forum.id);
       if(method==='getChat') return Response.json({ok:true,result:forum});
-      if(method==='getChatMember') return Response.json({ok:true,result:{status:'administrator',can_manage_topics:true}});
-      if(method==='createForumTopic') return Response.json({ok:true,result:{message_thread_id:51,name:body.name}});
-      assert.equal(body.message_thread_id,51);
+      if(method==='getChatMember') return Response.json({ok:true,result:{status:'administrator',
+        can_manage_topics:true,can_delete_messages:true,can_pin_messages:true}});
+      topicWrites.push(method);
+      if(method==='createForumTopic') {
+        assert.equal(body.icon_custom_emoji_id,'765');
+        return Response.json({ok:true,result:{message_thread_id:51,name:body.name}});
+      }
+      if(method.endsWith('GeneralForumTopic')) assert.equal(body.message_thread_id,undefined);
+      else if(method==='deleteForumTopic') assert.equal(body.message_thread_id,52);
+      else assert.equal(body.message_thread_id,51);
+      return Response.json({ok:true,result:true});
+    }
+    if(method==='unpinAllForumTopicMessages'||method==='unpinAllGeneralForumTopicMessages') {
+      assert.equal(body.chat_id,forum.id);
+      assert.equal(body.message_thread_id,method==='unpinAllForumTopicMessages'?51:undefined);
+      topicWrites.push(method);
       return Response.json({ok:true,result:true});
     }
     if(method==='getFile') {
@@ -158,7 +179,7 @@ try {
   }
   await rpc('tools/list',{},'other');await rpc('tools/list',{},'');
   assert.ok((await rpc('server/discover')).supportedVersions.includes('2026-07-28'));
-  assert.equal((await rpc('tools/list')).tools.length,11);assert.equal((await rpc('events/list')).events.length,3);
+  assert.equal((await rpc('tools/list')).tools.length,12);assert.equal((await rpc('events/list')).events.length,3);
   async function tool(name,args={}) {const result=await rpc('tools/call',{name,arguments:args});assert.ok(!result.isError,
     `${name}: ${JSON.stringify(result)}. Media requests: ${mediaRequests.join(', ')}`);return result.structuredContent;}
   assert.equal((await tool('telegram_get_connection_info')).bot_id,'123');
@@ -268,12 +289,18 @@ try {
     assert.ok(fileReference);
     const fileResult=await rpc('tools/call',{name:'telegram_read_file',arguments:{file_reference:fileReference}});
     assert.equal(fileResult.content[1]?.resource?.text,'Synthetic document');
-    const topic=await tool('telegram_manage_topic',{action:'create',name:'Synthetic topic'});
+    const availableIcons=await tool('telegram_list_topic_icons');
+    assert.deepEqual(availableIcons.icons,[{custom_emoji_id:'765',emoji:'⭐'}]);
+    const topic=await tool('telegram_manage_topic',{action:'create',name:'Synthetic topic',icon_custom_emoji_id:'765'});
     assert.equal(topic.topic_id,51);
     for (const [action,name] of [['rename','Renamed synthetic topic'],['close',undefined],['reopen',undefined]])
       await tool('telegram_manage_topic',{action,topic_reference:topic.topic_reference,name});
     const sentToTopic=await tool('telegram_send_message',{text:'Synthetic topic response',topic_reference:topic.topic_reference});
     assert.equal(sentToTopic.chat_id,String(forum.id));assert.equal(sentToTopic.topic_id,51);
+    await tool('telegram_manage_topic',{action:'edit',topic_id:51,icon_custom_emoji_id:''});
+    for(const action of ['pin','unpin']) await tool('telegram_manage_topic',{action,message_reference:sentToTopic.message_reference});
+    for(const id of [1,51]) await tool('telegram_manage_topic',{action:'unpin_all',topic_id:id});
+    for(const action of ['hide','unhide']) await tool('telegram_manage_topic',{action,topic_id:1});
     for(const thread of [51,52]) await rpc('events/subscribe',{...params,arguments:{topic_id:thread},
       delivery:{...params.delivery,url:`https://receiver.example.com/thread-${thread}`}});
     const beforeTopics=callbacks;
@@ -294,6 +321,11 @@ try {
     const ordinaryReply=await tool('telegram_send_message',{text:'Synthetic contextual reply',topic_reference:newTopic.topic_reference});
     assert.equal(ordinaryReply.topic_id,53);
     assert.equal(ordinaryReply.reply_to_message_id,554);
+    const removed=await tool('telegram_manage_topic',{action:'delete',topic_id:52,confirm_delete:true});
+    assert.deepEqual(removed,{chat_id:String(forum.id),topic_id:52,confirmed:true});
+    assert.deepEqual(topicWrites,['createForumTopic','editForumTopic','closeForumTopic','reopenForumTopic',
+      'editForumTopic','pinChatMessage','unpinChatMessage','unpinAllGeneralForumTopicMessages',
+      'unpinAllForumTopicMessages','hideGeneralForumTopic','unhideGeneralForumTopic','deleteForumTopic']);
     const refresh=await rpc('events/subscribe',params);assert.equal(refresh.id,sub.id);
     await rpc('events/unsubscribe',{name:editParams.name,arguments:{},delivery:{mode:'webhook',url:params.delivery.url}});
   }
