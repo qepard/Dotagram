@@ -230,6 +230,12 @@ export class TelegramService {
     if(result!==true) throw new Failure('ambiguous_write');
     return {message_id:input.message_id,chat_id:ownerId,confirmed:true as const,emoji:input.emoji};
   }
+  async acknowledgeDelivery(target:Destination,id:number) {
+    // Delivery already verified the live bot identity before contacting ChatGPT.
+    const result=await this.call(()=>this.bot.api.setMessageReaction(Number(target.chatId),id,
+      [{type:'emoji',emoji:'👀'}]),true);
+    if(result!==true) throw new Failure('ambiguous_write');
+  }
   async typing(target?:Destination) {
     await this.identity();
     const {ownerId}=binding(this.env);
