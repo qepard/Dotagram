@@ -1,5 +1,5 @@
 import { GrammyError } from 'grammy';
-import type { ReactionTypeEmoji } from 'grammy/types';
+import type { InlineKeyboardMarkup, ReactionTypeEmoji } from 'grammy/types';
 import { z } from 'zod';
 import { Failure, type Env } from '../runtime/config';
 import { binding, botInfoSchema, decimalId, encryptionKey, numericId } from './config';
@@ -12,6 +12,7 @@ import { captionSchema, chatGptFileUrl, detectedImageMime, downloadBytes, downlo
   mimeType, MAX_PHOTO_BYTES, MAX_IMAGE_BYTES, MAX_TELEGRAM_DOWNLOAD_BYTES, MAX_TELEGRAM_DOCUMENT_BYTES,
   readFileChunk, readFileSchema, readImageSchema } from './media';
 import { documentUpload } from './document-upload';
+import { markResponse } from './response-status';
 
 // Telegram counts Unicode characters, not UTF-16 code units. Reject unpaired
 // surrogates, whose replacement during transport would change supplied text.
@@ -83,17 +84,19 @@ export class TelegramService {
     return {message_id:message.message_id,chat_id:ownerId,sent_at:sentAt,reply_to_message_id:message.reply_to_message?.message_id??null,
       message_reference:issueReference(this.env,principal,message.message_id,sentAt)};
   }
-  async send(value:unknown,principal:string) {
+  async send(value:unknown,principal:string,markup?:InlineKeyboardMarkup) {
     const input=sendSchema.parse(value);
     if(principal!==this.env.OWNER_USER_ID) throw new Failure('unauthorized');
     encryptionKey(this.env); // Detect invalid signing configuration before sending.
     await this.identity();
     const {ownerId}=binding(this.env);
     const raw=await this.call(()=>this.bot.api.sendMessage(Number(ownerId),input.text,
-      {reply_parameters:replyParameters(input)}),true);
+      {reply_parameters:replyParameters(input),reply_markup:markup}),true);
     const message=this.confirmed(raw);
     if(message.text!==input.text) throw new Failure('ambiguous_write');
-    return this.sentResult(message,principal,input.reply_to_message_id,input.quote?.text);
+    const result=this.sentResult(message,principal,input.reply_to_message_id,input.quote?.text);
+    await markResponse(this.env,input.reply_to_message_id);
+    return result;
   }
   private async telegramFile(reference:string,principal:string,max:number) {
     const fileId=readImageReference(this.env,principal,reference,Date.now());
@@ -166,7 +169,9 @@ export class TelegramService {
     if(!result.ok) throw telegramFailure(result.error_code,true,result.parameters?.retry_after);
     const message=this.confirmed(result.result);
     if(!message[kind] || (message.caption??'')!==(input.caption??'')) throw new Failure('ambiguous_write');
-    return this.sentResult(message,principal,input.reply_to_message_id,input.quote?.text);
+    const sent=this.sentResult(message,principal,input.reply_to_message_id,input.quote?.text);
+    await markResponse(this.env,input.reply_to_message_id);
+    return sent;
   }
   async edit(value:unknown,principal:string) {
     const input=editSchema.parse(value), ref=readReference(this.env,principal,input.message_reference);
@@ -194,6 +199,9 @@ export class TelegramService {
     await this.identity();
     const {ownerId}=binding(this.env);
     await this.call(()=>this.bot.api.sendChatAction(Number(ownerId),'typing'),true);
+  }
+  async acknowledgeRetry(callbackId:string) {
+    await this.call(()=>this.bot.api.answerCallbackQuery(callbackId),true);
   }
 }
 const pathIsText=(url:string)=>/\.(?:txt|csv|tsv|md|log|json|xml)$/i.test(url);

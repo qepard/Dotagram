@@ -6,7 +6,7 @@ import type { TelegramFetch } from '../../lib/telegram/client';
 
 const nonce=`dotagram-verify-${'a'.repeat(32)}`,destination='https://synthetic.chatgpt.site/telegram/webhook';
 const absent={url:'',has_custom_certificate:false};
-const matching={...absent,url:destination,max_connections:1,allowed_updates:['edited_message','message','message_reaction']};
+const matching={...absent,url:destination,max_connections:1,allowed_updates:['edited_message','message','message_reaction','callback_query']};
 function fixture(fresh=true) {
   const e=env(new Proxy({} as D1Database,{get(){throw new Error('Setup must not access storage');}}));
   if(fresh) {e.TELEGRAM_BOT_INFO='';e.TELEGRAM_OWNER_USER_ID='';}
@@ -59,7 +59,7 @@ it('removes a confirmed existing webhook once, sets text update types before non
     };
     expect(await f.run('prepare',{confirm_replacement:true},'owner',transport)).toEqual({status:'ready_for_verification'});
     expect(f.calls.map(c=>c.method)).toEqual(['getMe','getWebhookInfo','setWebhook','getWebhookInfo']);
-    expect(f.calls[2].body).toEqual({url:'',allowed_updates:['message','edited_message','message_reaction'],drop_pending_updates:false});
+    expect(f.calls[2].body).toEqual({url:'',allowed_updates:['message','edited_message','message_reaction','callback_query'],drop_pending_updates:false});
     expect(await f.run('verify')).toMatchObject({status:'candidate',candidate_user_id:'456'});
   }
   const f=fixture();expect(await f.run('prepare')).toEqual({status:'ready_for_verification'});
@@ -86,7 +86,7 @@ it('replaces matching and conflicting webhooks only with explicit confirmation a
       return response;
     };
     expect(await f.run('register',{confirm_replacement:true},'owner',transport)).toEqual({status:'registered'});
-    expect(f.calls.filter(c=>c.method==='setWebhook')).toEqual([{method:'setWebhook',body:{url:destination,secret_token:'synthetic_secret',allowed_updates:['message','edited_message','message_reaction'],max_connections:1,drop_pending_updates:false}}]);
+    expect(f.calls.filter(c=>c.method==='setWebhook')).toEqual([{method:'setWebhook',body:{url:destination,secret_token:'synthetic_secret',allowed_updates:['message','edited_message','message_reaction','callback_query'],max_connections:1,drop_pending_updates:false}}]);
   }
   const fresh=fixture();expect((await fresh.run('register',{confirm_replacement:true})).status).toBe('error');expect(fresh.calls).toEqual([]);
   const f=fixture(false);f.answers.getWebhookInfo=matching;f.answers.getMe={...botInfo,can_join_groups:true};
@@ -149,7 +149,7 @@ it('registers once at the fixed Site target and preserves pending updates',async
   };
   expect(await f.run('register',{},'owner',transport)).toEqual({status:'registered'});
   expect(f.calls.map(c=>c.method)).toEqual(['getMe','getWebhookInfo','setWebhook','getWebhookInfo']);
-  expect(f.calls[2].body).toEqual({url:destination,secret_token:'synthetic_secret',allowed_updates:['message','edited_message','message_reaction'],max_connections:1,drop_pending_updates:false});
+  expect(f.calls[2].body).toEqual({url:destination,secret_token:'synthetic_secret',allowed_updates:['message','edited_message','message_reaction','callback_query'],max_connections:1,drop_pending_updates:false});
 });
 it('matching installations are a no-write resume even if group joining is still enabled; conflicts are preserved',async()=>{
   for(const [info,status] of [[matching,'already_configured'],[{...matching,max_connections:2},'conflict'],[{...matching,url:'https://other.example/private'},'conflict']] as const) {

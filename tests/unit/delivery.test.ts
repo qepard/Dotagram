@@ -27,13 +27,22 @@ it.each([410,413,400,302])('does not retry terminal callback %i',async status=>{
     if(status===302) throw new Failure('callback_redirect_blocked');return new Response(null,{status});});
   await deliverEvent(f.e,f.event,2000,f.deps);expect(post).toHaveBeenCalledOnce();expect(f.deps.notice).toHaveBeenCalledOnce();expect(f.deps.processing).not.toHaveBeenCalled();
 });
-it.each([408,429,500])('retries transient %i within three attempts then sends uncertain failure notice',async status=>{
+it.each([408,500])('does not retry unconfirmed callback %i or offer an unsafe retry button',async status=>{
   const f=await fixture();const post=vi.spyOn(f.cb,'post').mockResolvedValue(new Response(null,{status}));
-  await deliverEvent(f.e,f.event,2000,f.deps);expect(post).toHaveBeenCalledTimes(3);expect(f.deps.notice).toHaveBeenCalledOnce();
-  expect(f.deps.notice.mock.calls[0]).toEqual(expect.arrayContaining([expect.stringContaining("couldn't confirm")]));
+  await deliverEvent(f.e,f.event,2000,f.deps);
+  f.advance(50000);
+  await deliverEvent(f.e,f.event,52000,f.deps);
+  expect(post).toHaveBeenCalledOnce();expect(f.deps.notice).toHaveBeenCalledOnce();
+  expect(f.deps.notice).toHaveBeenCalledWith(f.event,expect.stringContaining("couldn't confirm"),expect.any(Number),false);
+});
+it('offers a manual retry only after confirmed rejection',async()=>{
+  const f=await fixture();const post=vi.spyOn(f.cb,'post').mockResolvedValue(new Response(null,{status:429}));
+  await deliverEvent(f.e,f.event,2000,f.deps);
+  expect(post).toHaveBeenCalledTimes(3);
+  expect(f.deps.notice).toHaveBeenCalledWith(f.event,expect.stringContaining('Повторить'),expect.any(Number),true);
 });
 it('recovers after a transient failure and ignores typing errors',async()=>{
-  const f=await fixture();const post=vi.spyOn(f.cb,'post').mockResolvedValueOnce(new Response(null,{status:503})).mockResolvedValue(new Response(null,{status:204}));
+  const f=await fixture();const post=vi.spyOn(f.cb,'post').mockResolvedValueOnce(new Response(null,{status:429})).mockResolvedValue(new Response(null,{status:204}));
   f.deps.processing.mockRejectedValue(new Error());await deliverEvent(f.e,f.event,2000,f.deps);
   expect(post).toHaveBeenCalledTimes(2);expect(f.deps.notice).not.toHaveBeenCalled();
 });
