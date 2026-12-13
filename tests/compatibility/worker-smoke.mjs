@@ -21,7 +21,7 @@ let fileReference;
 const receivedTopics=[];
 const banners=new Map(),statusActions=[];
 let nextBanner=800;
-const statusTexts=['Готовлю ответ…','Ответ пока не удалось подтвердить','Не удалось запустить ответ'];
+const statusTexts=['Готовлю ответ…','Не удалось запустить ответ'];
 const mediaRequests=[];
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==','base64');
 const photo={file_id:'synthetic_photo',width:1,height:1};
@@ -96,7 +96,7 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
         reply_to_message:{message_id:body.reply_parameters.message_id}};
       banners.set(id,banner);
       statusActions.push({method,id,body});
-      if(body.text===statusTexts[2]&&body.chat_id===456)
+      if(body.text===statusTexts[1]&&body.chat_id===456)
         assert.equal(body.reply_markup.inline_keyboard[0][0].text,'Повторить');
       if(body.text!==statusTexts[0]) notices++;
       if(scenario==='notice-failure') return Response.json({ok:false,error_code:403,description:'blocked'});
@@ -105,7 +105,6 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
     if(method==='editMessageText'&&banners.has(body.message_id)) {
       const banner={...banners.get(body.message_id),text:body.text};
       statusActions.push({method,id:body.message_id,body});
-      if(body.text===statusTexts[1]) notices++;
       return Response.json({ok:true,result:banner});
     }
     if(method==='deleteMessage'&&banners.has(body.message_id)) {
@@ -196,11 +195,12 @@ try {
     assert.equal(receivedTopics.filter(data=>data.message_id===600).length,1);
     assert.equal(statusActions.filter(a=>a.body.reply_parameters?.message_id===600).length,1);
     await ingress(topicUpdate(601));
-    await observed(()=>statusActions.some(a=>a.body.text===statusTexts[1]));
-    const second=statusActions.find(a=>a.body.text===statusTexts[1]);
+    await observed(()=>statusActions.some(a=>a.method==='sendMessage'&&a.body.reply_parameters?.message_id===601));
+    const second=statusActions.find(a=>a.method==='sendMessage'&&a.body.reply_parameters?.message_id===601);
+    await observed(()=>statusActions.some(a=>a.method==='deleteMessage'&&a.id===second.id));
     const quiet=receivedTopics.find(data=>data.message_id===601);
     await tool('telegram_close_response',{response_reference:quiet.response_reference});
-    assert.ok(statusActions.some(a=>a.method==='deleteMessage'&&a.id===second.id));
+    assert.equal(statusActions.filter(a=>a.method==='deleteMessage'&&a.id===second.id).length,1);
     console.log(JSON.stringify({scenario,result:'pass'}));
   } else {
   assert.equal((await ingress(update,'wrong')).status,403);
@@ -214,9 +214,11 @@ try {
   } else {
     const success=['success','retry','fanout','duplicate'].includes(scenario);
     const end=started+28000;
-    while(Date.now()<end && (success?typing===0:notices===0)) await pause(20);
+    while(Date.now()<end && (success?typing===0:scenario==='timeout'?
+      !statusActions.some(a=>a.method==='deleteMessage'):notices===0)) await pause(20);
     if(success||scenario==='timeout') assert.ok(typing>=1);
-    assert.equal(notices,success?0:1);
+    assert.equal(notices,success||scenario==='timeout'?0:1);
+    if(scenario==='timeout') assert.ok(statusActions.some(a=>a.method==='deleteMessage'));
     if(scenario==='duplicate') {await ingress();await pause(150);assert.equal(callbacks,1);assert.equal(typing,1);}
     if(scenario==='fanout') {while(callbacks<6&&Date.now()<end) await pause(20);assert.equal(callbacks,6);assert.ok(maxInflight<=4);}
     if(['permanent','rate-limit'].includes(scenario)) assert.equal(callbacks,1);

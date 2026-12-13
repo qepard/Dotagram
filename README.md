@@ -12,7 +12,7 @@ Replies with a selected fragment include the quote text and its UTF-16 position 
 
 Subscribe separately to `telegram.message.reaction_changed` with `{}` to receive silent feedback. It includes the target message ID and both reaction sets, so an empty current set means the owner removed the reaction. Instruct that automation to use reactions as context and never send a Telegram reply to a reaction. Delivery depends on Telegram emitting the update for the chat.
 
-Dotagram shows typing in the source chat and topic. After `DOTAGRAM_STATUS_DELAY_MS` (5 seconds by default) it posts one reply, **Готовлю ответ…**, if the answer is still pending. If no answer or close signal arrives by `DOTAGRAM_STATUS_TIMEOUT_MS` (20 seconds by default), the same status says **Ответ пока не удалось подтвердить**. A confirmed launch rejection has a separate status.
+Dotagram shows typing in the source chat and topic. After `DOTAGRAM_STATUS_DELAY_MS` (5 seconds by default) it posts one reply, **Готовлю ответ…**, if the answer is still pending. If no answer or close signal arrives by `DOTAGRAM_STATUS_TIMEOUT_MS` (20 seconds by default), Dotagram removes that status. A confirmed launch rejection has a separate status.
 
 The Dot passes the event's `response_reference` to the text, photo, or file tool, or to `telegram_close_response` when intentionally skipping a reply. Dotagram keeps the status ID itself. The first compatible text replaces the status. Quotes and attachments are sent separately, and the status is removed after confirmation. Late replies can clear or replace the expired status. Status IDs are eligible for cleanup for up to 47 hours. Delivery produces no read receipt or automatic 👀.
 

@@ -4,11 +4,11 @@ import { binding, encryptionKey } from './config';
 import type { Source } from './response-reference';
 
 type State='pending'|'complete'|'no_reply'|'uncertain';
-type Stage='preparing'|'unconfirmed'|'failed';
+type Stage='preparing'|'failed';
 export type ReplyStatus = {state:State;banner_id:number|null;banner_stage:Stage|null;attempted:number};
 type Change=Partial<ReplyStatus>;
 export const statusText:Record<Stage,string>={
-  preparing:'Готовлю ответ…',unconfirmed:'Ответ пока не удалось подтвердить',failed:'Не удалось запустить ответ',
+  preparing:'Готовлю ответ…',failed:'Не удалось запустить ответ',
 };
 const LEASE_MS=75000;
 const RETENTION_MS=47*60*60*1000;
