@@ -25,7 +25,7 @@ export async function maintainReplyStatus(env:Env,source:Source,acceptedAt:numbe
     if(!row||row.state!=='pending'||row.banner_stage==='failed') return;
     const telegram=new TelegramService(env,Math.min(now+5000,deadline));
     if(now>=expiresAt) {
-      await telegram.publishStatus(source,'unconfirmed').catch(()=>{});
+      await telegram.expireStatus(source).catch(()=>{});
       return;
     }
     if(now>=preparesAt&&!row.attempted) {

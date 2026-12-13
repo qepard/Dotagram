@@ -182,8 +182,7 @@ export class TelegramService {
 
   async publishStatus(source:Source,stage:NonNullable<ReplyStatus['banner_stage']>,markup?:InlineKeyboardMarkup) {
     await withReplyStatus(this.env,source,this.deadline,async (row,save)=>{
-      if(row.state!=='pending'||row.banner_stage===stage||
-        (row.banner_stage==='failed'&&stage!=='failed')||(row.banner_stage==='unconfirmed'&&stage==='preparing')) return;
+      if(row.state!=='pending'||row.banner_stage===stage||row.banner_stage==='failed') return;
       const text=statusText[stage];
       if(row.banner_id!==null) {
         if(row.banner_id===source.messageId) return;
@@ -200,6 +199,14 @@ export class TelegramService {
           throw new Failure('ambiguous_write');
         await save({banner_id:message.message_id,banner_stage:stage});
       }
+    });
+  }
+
+  async expireStatus(source:Source) {
+    await withReplyStatus(this.env,source,this.deadline,async(row,save)=>{
+      if(row.state!=='pending'||row.banner_stage==='failed') return;
+      if(row.banner_id!==null&&await this.deleteBanner(source,row.banner_id))
+        await save({banner_id:null,banner_stage:null});
     });
   }
 

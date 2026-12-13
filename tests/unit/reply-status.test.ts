@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { beginReplyStatus, getReplyStatus, statusText, statusTimings } from '../../lib/telegram/reply-status';
+import { beginReplyStatus, getReplyStatus, statusTimings } from '../../lib/telegram/reply-status';
 import { issueResponseReference } from '../../lib/telegram/response-reference';
 import { TelegramService } from '../../lib/telegram/service';
 import { database } from '../support/database';
@@ -105,20 +105,29 @@ it('sends a photo separately and only then deletes the status',async()=>{
   expect(f.calls.at(-1)?.body.message_id).toBe(700);
 });
 
-it('marks a timeout as unconfirmed, can replace it with a late reply, and closes intentional silence',async()=>{
+it('clears the banner at timeout, still accepts a late reply, and closes intentional silence',async()=>{
   const f=fixture();
   await f.start();
   await f.service.publishStatus(source,'preparing');
-  await f.service.publishStatus(source,'unconfirmed');
-  expect(f.calls[1].body.text).toBe(statusText.unconfirmed);
-  expect((await f.send()).message_id).toBe(700);
+  await f.service.expireStatus(source);
+  expect(f.calls[1]).toMatchObject({method:'deleteMessage',body:{message_id:700}});
+  expect((await f.send()).message_id).toBe(701);
   const quiet=fixture();
   await quiet.start();
   await quiet.service.publishStatus(source,'preparing');
   expect(await quiet.service.closeResponse({response_reference:quiet.reference},'owner')).toEqual({closed:true,cleanup_pending:false});
-  await quiet.service.publishStatus(source,'unconfirmed');
+  await quiet.service.expireStatus(source);
   expect(quiet.calls.map(c=>c.method)).toEqual(['sendMessage','deleteMessage']);
   expect(quiet.calls[1].body.message_id).toBe(700);
+});
+
+it('keeps a confirmed failure status when the waiting timer expires',async()=>{
+  const f=fixture();
+  await f.start();
+  await f.service.publishStatus(source,'failed');
+  await f.service.expireStatus(source);
+  expect(f.calls.map(call=>call.method)).toEqual(['sendMessage']);
+  expect(await f.read()).toMatchObject({banner_stage:'failed',banner_id:700});
 });
 
 it('fails closed on a signed reply with a different source id',async()=>{
