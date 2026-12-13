@@ -3,7 +3,8 @@ import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/server/valida
 import { z } from 'zod';
 import { owner, Failure, type Env } from '../runtime/config';
 import { TelegramService, sendSchema, sendMediaSchema, editSchema, targetSchema, reactionSchema, sentSchema, targetResultSchema,
-  reactionResultSchema, connectionSchema, manageTopicSchema, managedTopicSchema, closeResponseSchema, closedResponseSchema } from '../telegram/service';
+  reactionResultSchema, connectionSchema, manageTopicSchema, managedTopicSchema, topicIconsSchema,
+  closeResponseSchema, closedResponseSchema } from '../telegram/service';
 import { readFileSchema, readImageSchema } from '../telegram/media';
 import { eventDefinitions } from '../telegram/normalize';
 import { subscribe, unsubscribe } from '../events/subscriptions';
@@ -56,9 +57,14 @@ export function server(env:Env,principal:string) {
     ...mediaTool,description:'Send a file up to 50 MB. For a reply, pass the current event’s response_reference so Dotagram routes it and removes the status after delivery. Supports caption and quote. Do not retry ambiguous writes.',
   },input=>tool(()=>new TelegramService(env,Date.now()+55000).sendMedia(input,principal,'document')));
   mcp.registerTool('telegram_manage_topic',{
-    description:'Create a topic in the configured Telegram forum, or rename, close, or reopen a topic using its signed topic reference. Pass name for create or rename. Nothing is deleted. Do not retry an ambiguous write.',
+    description:'Manage only the configured Telegram forum. Create, rename, edit icons, close, reopen, hide/unhide General, pin/unpin messages, clear all pins, or delete a topic. For topic operations pass either the signed topic_reference or a known topic_id; General is 1. Pin or unpin one message using its signed reference. Deletion permanently removes a topic and all its messages: use delete with confirm_delete=true only after the owner has confirmed the exact topic. General cannot be deleted. Do not retry ambiguous writes.',
     inputSchema:manageTopicSchema,outputSchema:managedTopicSchema,annotations:{...write,destructiveHint:true},
   },input=>tool(()=>telegram().manageTopic(input,principal)));
+  mcp.registerTool('telegram_list_topic_icons',{
+    description:'List Telegram custom emoji IDs available as topic icons. Use a returned custom_emoji_id when creating or editing a topic.',
+    inputSchema:z.object({}).strict(),outputSchema:topicIconsSchema,
+    annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true},
+  },()=>tool(()=>telegram().listTopicIcons(principal)));
   mcp.registerTool('telegram_close_response',{
     description:'If you intentionally choose not to reply to a new Telegram message, close its waiting status with the event’s response_reference. Sends no reply. Dotagram owns the status message.',
     inputSchema:closeResponseSchema,outputSchema:closedResponseSchema,annotations:{...write,idempotentHint:true},

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { env, update } from '../support/fixtures';
+import { botInfo, env, update } from '../support/fixtures';
 import { matchesEvent, normalize } from '../../lib/telegram/normalize';
 import { readImageReference } from '../../lib/telegram/image-reference';
 import { readTopicReference } from '../../lib/telegram/topic';
@@ -9,7 +9,7 @@ import { deliverEvent } from '../../lib/events/delivery';
 import { CallbackClient } from '../../lib/events/callback';
 import { subscribe } from '../../lib/events/subscriptions';
 import { subscription } from '../support/fixtures';
-import { rememberTopicMessage } from '../../lib/telegram/topic-context';
+import { readTopicContext, rememberTopicMessage } from '../../lib/telegram/topic-context';
 
 const group='-100987654321';
 const forum={id:Number(group),type:'supergroup',is_forum:true};
@@ -90,4 +90,37 @@ it('never permits an unconfigured forum or an unverified reply target to mutate 
   await expect(tool.send({text:'Synthetic reply',topic_reference:target,reply_to_message_id:10},'owner'))
     .rejects.toThrow('invalid_topic_reply');
   expect(transport).not.toHaveBeenCalled();
+});
+
+it('requires confirmation and the Telegram delete right, then sends one delete for the exact topic',async()=>{
+  const e={...config,DB:database().db};
+  const target={chatId:group,topicId:42};
+  const adjacent={chatId:group,topicId:43};
+  await rememberTopicMessage(e,target,1,{role:'owner',text:'Synthetic target'},Date.now());
+  await rememberTopicMessage(e,adjacent,2,{role:'owner',text:'Synthetic other topic'},Date.now());
+  const writes:unknown[]=[];
+  let canDelete=false;
+  const service=new TelegramService(e,Infinity,async(url,init)=>{
+    const method=url.split('/').at(-1);
+    if(method==='getMe') return Response.json({ok:true,result:botInfo});
+    if(method==='getChat') return Response.json({ok:true,result:forum});
+    if(method==='getChatMember') return Response.json({ok:true,result:{status:'administrator',
+      can_manage_topics:true,can_delete_messages:canDelete}});
+    expect(method).toBe('deleteForumTopic');
+    writes.push(JSON.parse(String(init.body)));
+    return Response.json({ok:true,result:true});
+  });
+  await expect(service.manageTopic({action:'delete',topic_id:42},'owner')).rejects.toThrow();
+  await expect(service.manageTopic({action:'delete',topic_id:1,confirm_delete:true},'owner'))
+    .rejects.toThrow('general_topic_cannot_be_deleted');
+  await expect(service.manageTopic({action:'delete',topic_id:42,confirm_delete:true},'owner'))
+    .rejects.toThrow('telegram_bot_cannot_delete_topics');
+  expect(writes).toHaveLength(0);
+  canDelete=true;
+  const topic=normalize(incoming(42),e)!.data.topic!.topic_reference;
+  const confirmation=await service.manageTopic({action:'delete',topic_reference:topic,confirm_delete:true},'owner');
+  expect(writes).toEqual([{chat_id:Number(group),message_thread_id:42}]);
+  expect(confirmation).toEqual({chat_id:group,topic_id:42,confirmed:true});
+  expect(await readTopicContext(e,target,10)).toEqual([]);
+  expect(await readTopicContext(e,adjacent,10)).toHaveLength(1);
 });

@@ -15,7 +15,7 @@ import { documentUpload } from './document-upload';
 import { markResponse } from './response-status';
 import { chatIdSchema, GENERAL_TOPIC_ID, issueTopicReference, readTopicReference, telegramThread, topicFields, topicGroup, topicIdSchema,
   type Destination, type Topic } from './topic';
-import { forgetTopicMessage, rememberTopicMessage } from './topic-context';
+import { forgetTopicContext, forgetTopicMessage, rememberTopicMessage } from './topic-context';
 import { readResponseReference, responseFields, responseReferenceSchema, type Source } from './response-reference';
 import { statusText, withReplyStatus, type ReplyStatus } from './reply-status';
 
@@ -36,15 +36,42 @@ export const sentSchema=z.object({message_id:messageId,chat_id:chatIdSchema,sent
 export const targetResultSchema=z.object({message_id:messageId,chat_id:chatIdSchema,confirmed:z.literal(true)}).strict();
 export const reactionResultSchema=targetResultSchema.extend({emoji:reactionEmoji.nullable()}).strict();
 export const connectionSchema=z.object({bot_id:decimalId,bot_username:z.string(),owner_user_id:decimalId,tools:z.array(z.string()),event_types:z.array(z.string()),replay:z.literal(false),history:z.literal(false),delivery:z.string(),topic_chat_id:chatIdSchema.optional()}).strict();
-const topicName=z.string().trim().min(1).max(128).refine(name=>name.isWellFormed());
+const topicName=z.string().trim().min(1).max(256).refine(name=>name.isWellFormed()&&Array.from(name).length<=128).meta({maxLength:128});
 const requiredTopic=z.string().min(1).max(2048);
-export const manageTopicSchema=z.object({
-  action:z.enum(['create','rename','close','reopen']),name:topicName.optional(),topic_reference:requiredTopic.optional(),
-}).strict().refine(input=>input.action==='create'?!!input.name&&!input.topic_reference:
-  !!input.topic_reference&&(input.action==='rename'?!!input.name:!input.name));
-export const managedTopicSchema=z.object({chat_id:chatIdSchema,topic_id:topicIdSchema,topic_reference:requiredTopic,confirmed:z.literal(true)}).strict();
+const topicIconId=z.string().regex(/^[0-9]{1,32}$/);
+const topicActions=['create','rename','edit','close','reopen','hide','unhide','delete',
+  'pin','unpin','unpin_all'] as const;
+const topicActionFields=z.object({
+  action:z.enum(topicActions),
+  name:topicName.optional(),topic_reference:requiredTopic.optional(),topic_id:topicIdSchema.optional(),
+  message_reference:requiredTopic.optional(),
+  icon_custom_emoji_id:z.union([topicIconId,z.literal('')]).optional(),
+  icon_color:z.literal([7322096,16766590,13338331,9367192,16749490,16478047]).optional(),
+  confirm_delete:z.literal(true).optional(),
+}).strict();
+export const manageTopicSchema=topicActionFields.refine(input=>{
+  const {action,name,topic_reference,topic_id,message_reference,icon_custom_emoji_id,icon_color,confirm_delete}=input;
+  if(action==='create') return !!name&&!topic_reference&&topic_id===undefined&&!message_reference&&
+    confirm_delete===undefined&&icon_custom_emoji_id!=='';
+  if(icon_color!==undefined||(action==='delete')!==(confirm_delete===true)) return false;
+  if(action==='pin'||action==='unpin') {
+    return topic_id===undefined&&(!!topic_reference!==!!message_reference)&&
+      name===undefined&&icon_custom_emoji_id===undefined;
+  }
+  if(!!topic_reference===(topic_id!==undefined)||message_reference) return false;
+  if(action==='edit') return name!==undefined||icon_custom_emoji_id!==undefined;
+  if(action==='rename') return !!name&&icon_custom_emoji_id===undefined;
+  return name===undefined&&icon_custom_emoji_id===undefined;
+});
+export const managedTopicSchema=z.object({
+  chat_id:chatIdSchema,topic_id:topicIdSchema,topic_reference:requiredTopic.optional(),confirmed:z.literal(true),
+}).strict();
+export const topicIconsSchema=z.object({
+  icons:z.array(z.object({custom_emoji_id:topicIconId,emoji:z.string().optional()}).strict()),
+}).strict();
 export const toolNames=['telegram_get_connection_info','telegram_send_message','telegram_edit_message','telegram_delete_message',
-  'telegram_set_reaction','telegram_read_image','telegram_read_file','telegram_send_photo','telegram_send_file','telegram_manage_topic','telegram_close_response'] as const;
+  'telegram_set_reaction','telegram_read_image','telegram_read_file','telegram_send_photo','telegram_send_file','telegram_manage_topic',
+  'telegram_list_topic_icons','telegram_close_response'] as const;
 const confirmedMessage=z.object({message_id:messageId,date:z.number().int().positive().max(253402300799),
   from:z.object({id:numericId,is_bot:z.literal(true)}),chat:z.object({id:z.number().int().safe(),type:z.enum(['private','supergroup'])}),
   message_thread_id:topicIdSchema.optional(),is_topic_message:z.boolean().optional(),
@@ -346,28 +373,78 @@ export class TelegramService {
     if(principal!==this.env.OWNER_USER_ID) throw new Failure('unauthorized');
     const configured=topicGroup(this.env);
     if(!configured) throw new Failure('topic_chat_unconfigured');
+    let target:Topic|undefined;
+    if(input.topic_reference) target=readTopicReference(this.env,principal,input.topic_reference);
+    if(input.topic_id!==undefined) target={chatId:configured,topicId:input.topic_id};
+    if(input.message_reference) {
+      const source=readReference(this.env,principal,input.message_reference);
+      if(source.chat_id!==configured||source.topic_id===undefined) throw new Failure('invalid_topic_message');
+      target={chatId:source.chat_id,topicId:source.topic_id,messageId:source.message_id};
+    }
+    const general=target?.topicId===GENERAL_TOPIC_ID;
+    if(general&&input.action==='delete') throw new Failure('general_topic_cannot_be_deleted');
+    if(general&&input.icon_custom_emoji_id!==undefined) throw new Failure('general_topic_icon_unavailable');
+    if(!general&&(input.action==='hide'||input.action==='unhide')) throw new Failure('only_general_topic_can_be_hidden');
+    if((input.action==='pin'||input.action==='unpin')&&target?.messageId===undefined) throw new Failure('topic_message_reference_required');
+    encryptionKey(this.env);
     const {bot_id}=await this.identity();
     const chat=await this.call(()=>this.bot.api.getChat(Number(configured)));
     if(chat.type!=='supergroup'||!chat.is_forum||String(chat.id)!==configured) throw new Failure('topic_chat_not_a_forum');
     const member=await this.call(()=>this.bot.api.getChatMember(Number(configured),Number(bot_id)));
-    if(member.status!=='administrator'||!member.can_manage_topics) throw new Failure('telegram_bot_cannot_manage_topics');
-    let target:Topic;
+    if(member.status!=='administrator') throw new Failure('telegram_bot_cannot_manage_topics');
+    if(input.action==='delete') {
+      if(!member.can_delete_messages) throw new Failure('telegram_bot_cannot_delete_topics');
+    } else if(['pin','unpin','unpin_all'].includes(input.action)) {
+      if(!member.can_pin_messages) throw new Failure('telegram_bot_cannot_pin_topic_messages');
+    } else if(!member.can_manage_topics) throw new Failure('telegram_bot_cannot_manage_topics');
     if(input.action==='create') {
-      const created=await this.call(()=>this.bot.api.createForumTopic(Number(configured),input.name!),true);
+      const created=await this.call(()=>this.bot.api.createForumTopic(Number(configured),input.name!,{
+        icon_color:input.icon_color,icon_custom_emoji_id:input.icon_custom_emoji_id,
+      }),true);
       const id=topicIdSchema.safeParse(created.message_thread_id);
       if(!id.success||created.name!==input.name) throw new Failure('ambiguous_write');
       target={chatId:configured,topicId:id.data};
-    } else {
-      target=readTopicReference(this.env,principal,input.topic_reference!);
-      const chatId=Number(target.chatId);
-      const general=target.topicId===GENERAL_TOPIC_ID;
-      const result=await this.call(()=>input.action==='rename'?
-        (general?this.bot.api.editGeneralForumTopic(chatId,input.name!):this.bot.api.editForumTopic(chatId,target.topicId,{name:input.name})):
-        input.action==='close'?(general?this.bot.api.closeGeneralForumTopic(chatId):this.bot.api.closeForumTopic(chatId,target.topicId)):
-          (general?this.bot.api.reopenGeneralForumTopic(chatId):this.bot.api.reopenForumTopic(chatId,target.topicId)),true);
-      if(result!==true) throw new Failure('ambiguous_write');
+    } else if(target) {
+      await this.updateTopic(input,target);
+      if(input.action==='delete') {
+        await forgetTopicContext(this.env,target).catch(()=>{});
+        return {chat_id:target.chatId,topic_id:target.topicId,confirmed:true as const};
+      }
     }
+    if(!target) throw new Failure('invalid_topic_target');
     return {chat_id:target.chatId,topic_id:target.topicId,topic_reference:issueTopicReference(this.env,target),confirmed:true as const};
+  }
+  private async updateTopic(input:z.infer<typeof topicActionFields>,target:Topic) {
+    const api=this.bot.api,chat=Number(target.chatId),thread=target.topicId;
+    const general=thread===GENERAL_TOPIC_ID;
+    const result=await this.call(()=>{
+      switch(input.action) {
+        case 'rename': case 'edit':
+          return general?api.editGeneralForumTopic(chat,input.name!):api.editForumTopic(chat,thread,{
+            name:input.name,icon_custom_emoji_id:input.icon_custom_emoji_id,
+          });
+        case 'close': return general?api.closeGeneralForumTopic(chat):api.closeForumTopic(chat,thread);
+        case 'reopen': return general?api.reopenGeneralForumTopic(chat):api.reopenForumTopic(chat,thread);
+        case 'hide': return api.hideGeneralForumTopic(chat);
+        case 'unhide': return api.unhideGeneralForumTopic(chat);
+        case 'delete': return api.deleteForumTopic(chat,thread);
+        case 'pin': return api.pinChatMessage(chat,target.messageId!);
+        case 'unpin': return api.unpinChatMessage(chat,target.messageId!);
+        case 'unpin_all': return general?api.unpinAllGeneralForumTopicMessages(chat):api.unpinAllForumTopicMessages(chat,thread);
+        case 'create': throw new Error('invalid topic mutation');
+      }
+    },true);
+    if(result!==true) throw new Failure('ambiguous_write');
+  }
+  async listTopicIcons(principal:string) {
+    if(principal!==this.env.OWNER_USER_ID) throw new Failure('unauthorized');
+    if(!topicGroup(this.env)) throw new Failure('topic_chat_unconfigured');
+    const stickers=await this.call(()=>this.bot.api.getForumTopicIconStickers());
+    const icons=stickers.flatMap(sticker=>{
+      const id=topicIconId.safeParse(sticker.custom_emoji_id);
+      return id.success?[{custom_emoji_id:id.data,...(sticker.emoji?{emoji:sticker.emoji}:{})}]:[];
+    });
+    return {icons};
   }
   async acknowledgeRetry(callbackId:string) {
     await this.call(()=>this.bot.api.answerCallbackQuery(callbackId),true);

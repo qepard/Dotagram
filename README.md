@@ -27,7 +27,11 @@ The Dot passes the event's `response_reference` to the text, photo, or file tool
 
 Set `TELEGRAM_TOPIC_CHAT_ID` to one Telegram forum supergroup ID (the negative `-100…` form). Add the bot itself to that group and grant it the **Manage Topics** administrator permission. Existing message subscriptions with `{}` receive private DMs and every topic, including General. A dedicated `{"topic_id":123}` subscription takes precedence for that topic. Use `{"dm_only":true}` for private messages only. Dotagram accepts forum input only from the verified owner and never includes a quoted reply from another thread.
 
-Use the current event's signed `topic_reference` when reading an attachment, sending a message, or managing a topic. It binds the operation to one topic; sending with an event reference defaults to a reply to the source message. Each event includes up to twelve earlier text excerpts from its own topic. Dotagram encrypts the excerpts, keeps them available for 24 hours, and never stores attachment bytes. `telegram_manage_topic` creates, renames, closes, and reopens topics. ChatGPT controls the automation's conversation and memory outside Dotagram.
+Use the current event's signed `topic_reference` when reading an attachment or sending a message. It binds the operation to one topic; sending with an event reference defaults to a reply to the source message. Each event includes up to twelve earlier text excerpts from its own topic. Dotagram encrypts the excerpts, keeps them available for 24 hours, and never stores attachment bytes. ChatGPT controls the automation's conversation and memory outside Dotagram.
+
+`telegram_manage_topic` creates and edits topics, changes custom icons, closes or reopens topics, hides or unhides General, manages message pins, and deletes topics. Set the target with a signed topic reference or a known ID in the configured forum. Pinning one message requires a signed message or event reference. Use `telegram_list_topic_icons` for usable custom emoji IDs.
+
+Deleting a topic requires the bot's **Delete Messages** admin right and `confirm_delete: true` for the specified topic. Telegram deletes the entire topic with its messages. General can be hidden or closed. Clearing and changing pins requires **Pin Messages**. [Telegram forum methods](https://core.telegram.org/bots/api#deleteforumtopic)
 
 To further expand your Dot's messaging capabilities, check out [SlackDot](https://github.com/evansumarosenberg/SlackDot), a companion project that provides a similar bridge for multiple Slack workspaces.
 

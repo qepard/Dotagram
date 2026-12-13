@@ -52,3 +52,7 @@ export async function forgetTopicMessage(env:Env,destination:Destination,id:numb
   if(destination.topicId===undefined) return;
   await env.DB.prepare('DELETE FROM topic_context WHERE scope=? AND message_id=?').bind(scope(env,destination),id).run();
 }
+export async function forgetTopicContext(env:Env,destination:Destination) {
+  if(destination.topicId===undefined) return;
+  await env.DB.prepare('DELETE FROM topic_context WHERE scope=?').bind(scope(env,destination)).run();
+}
