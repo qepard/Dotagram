@@ -5,6 +5,7 @@ import { TelegramService } from '../telegram/service';
 import { binding } from '../telegram/config';
 import { typing, failureReply } from '../telegram/feedback';
 import { responseWasSent } from '../telegram/response-status';
+import { eventDestination } from '../telegram/topic';
 import { matchesEvent, type TelegramEvent } from '../telegram/normalize';
 import { CallbackClient } from './callback';
 import { claimDelivery, finishDelivery, ownsClaim, type Claim } from './dedup';
@@ -29,7 +30,8 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   const clock=deps.clock??Date.now, sleep=deps.sleep??(ms=>new Promise(resolve=>setTimeout(resolve,ms)));
   const access=deps.access??(async deadline=>{await new TelegramService(env,deadline).identity();});
   const {botId,ownerId}=binding(env);
-  if(event.data.bot_id!==botId || event.data.chat_id!==ownerId || event.data.sender_user_id!==ownerId) throw new Failure('installation_mismatch');
+  if(event.data.bot_id!==botId || event.data.sender_user_id!==ownerId) throw new Failure('installation_mismatch');
+  const destination=eventDestination(env,event.data);
   const callbacks=deps.callbacks??new CallbackClient(env.CALLBACK_ALLOWED_ORIGINS);
   const deadline=acceptedAt+DELIVERY_MS, noticeDeadline=deadline+NOTICE_MS;
   await cleanup(env,clock());
@@ -90,10 +92,10 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
         try { void response.body?.cancel().catch(()=>{}); } catch { /* Status is already known. */ }
         if(response.ok) {
           if(!processing && event.name==='telegram.message.created' && clock()<noticeDeadline) {
-            const update=deps.processing??(end=>typing(env,end));
+            const update=deps.processing??(end=>typing(env,end,destination));
             processing=(async()=>{
               do {
-                if(await responseWasSent(env,event.data.message_id,clock())) break;
+                if(await responseWasSent(env,event.data.message_id,clock(),destination)) break;
                 try {await update(Math.min(noticeDeadline,clock()+TELEGRAM_CALL_MS));}
                 catch { break; }
                 if(deps.processing||clock()+4000>=noticeDeadline) break;
@@ -148,8 +150,10 @@ export async function deliverEvent(env:Env,event:TelegramEvent,acceptedAt:number
   for(const result of failed) if(active(await current(result.id))) {eligible=true;break;}
   if(!eligible || clock()>=noticeDeadline) return {processed};
   const attempts=Math.max(...failed.map(result=>result.attempts));
-  const retry=failed.every(result=>result.state==='failed');
+  const rejected=failed.every(result=>result.state==='failed');
+  const retry=rejected&&!event.data.topic;
   const text=retry?'ChatGPT отклонил запуск. Нажмите «Повторить», чтобы отправить исходное сообщение ещё раз.':
+    rejected?'ChatGPT отклонил запуск. Отправьте сообщение ещё раз для нового запуска.':
     `Dotagram couldn't confirm delivery to ChatGPT${attempts>1?' after several attempts':''}. The request was not resent.`;
   const send=deps.notice??((message,body,end,canRetry)=>failureReply(env,message,body,end,canRetry));
   try {

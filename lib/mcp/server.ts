@@ -3,7 +3,7 @@ import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/server/valida
 import { z } from 'zod';
 import { owner, Failure, type Env } from '../runtime/config';
 import { TelegramService, sendSchema, sendMediaSchema, editSchema, targetSchema, reactionSchema, sentSchema, targetResultSchema,
-  reactionResultSchema, connectionSchema } from '../telegram/service';
+  reactionResultSchema, connectionSchema, manageTopicSchema, managedTopicSchema } from '../telegram/service';
 import { readFileSchema, readImageSchema } from '../telegram/media';
 import { eventDefinitions } from '../telegram/normalize';
 import { subscribe, unsubscribe } from '../events/subscriptions';
@@ -23,7 +23,7 @@ export function server(env:Env,principal:string) {
   const write={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true};
   mcp.registerTool('telegram_get_connection_info',{description:'Verify this bot identity and report the fixed owner DM capabilities. Does not check whether the owner blocked the bot.',
     inputSchema:z.object({}).strict(),outputSchema:connectionSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true}},()=>tool(()=>telegram().connection()));
-  mcp.registerTool('telegram_send_message',{description:'Send plain text once to the owner DM. To reply with a native quote, pass reply_to_message_id and quote.text with the exact selected fragment; quote.position is a UTF-16 offset. Save the signed message_reference for edits/deletes. Do not retry an ambiguous write.',
+  mcp.registerTool('telegram_send_message',{description:'Send plain text once. Pass topic.topic_reference from the current topic event to send only to that Telegram topic. With no reference, sends to the owner DM. For a native quote, pass reply_to_message_id and quote.text with the exact fragment. Do not retry an ambiguous write.',
     inputSchema:sendSchema,outputSchema:sentSchema,annotations:write},input=>tool(()=>telegram().send(input,principal)));
   mcp.registerTool('telegram_edit_message',{description:'Replace bot-message text using its signed reference. Preserves original provenance. One write attempt; ambiguous_write cannot be resolved by history lookup.',
     inputSchema:editSchema,outputSchema:targetResultSchema,annotations:{...write,destructiveHint:true}},input=>tool(()=>telegram().edit(input,principal)));
@@ -50,11 +50,15 @@ export function server(env:Env,principal:string) {
   const mediaTool={inputSchema:sendMediaSchema,outputSchema:sentSchema,annotations:write,
     _meta:{'openai/fileParams':['file']}};
   mcp.registerTool('telegram_send_photo',{
-    ...mediaTool,description:'Send one attached or generated ChatGPT image to the connected Telegram owner as a photo. Use the actual ChatGPT file attachment, up to 10 MiB. Supports an optional caption and exact reply target. Do not retry ambiguous writes automatically.',
+    ...mediaTool,description:'Send one attached or generated ChatGPT image as a photo up to 10 MB. Pass the current event’s topic_reference for a Telegram topic; otherwise sends to the owner DM. Supports caption, reply and quote. Do not retry ambiguous writes.',
   },input=>tool(()=>new TelegramService(env,Date.now()+20000).sendMedia(input,principal,'photo')));
   mcp.registerTool('telegram_send_file',{
-    ...mediaTool,description:'Send one attached or generated ChatGPT file to the connected Telegram owner as a document, preserving the file bytes. Use the actual ChatGPT file attachment, up to 50 MB. Supports an optional caption and exact reply target. Do not retry ambiguous writes automatically.',
+    ...mediaTool,description:'Send one attached or generated ChatGPT file as a document up to 50 MB. Pass the current event’s topic_reference for a Telegram topic; otherwise sends to the owner DM. Supports caption, reply and quote. Do not retry ambiguous writes.',
   },input=>tool(()=>new TelegramService(env,Date.now()+55000).sendMedia(input,principal,'document')));
+  mcp.registerTool('telegram_manage_topic',{
+    description:'Create a topic in the configured Telegram forum, or rename, close, or reopen a topic using its signed topic reference. Pass name for create or rename. Nothing is deleted. Do not retry an ambiguous write.',
+    inputSchema:manageTopicSchema,outputSchema:managedTopicSchema,annotations:{...write,destructiveHint:true},
+  },input=>tool(()=>telegram().manageTopic(input,principal)));
   mcp.server.setRequestHandler('events/list',{params:objectResult,result:objectResult},async()=>({events:eventDefinitions()}));
   mcp.server.setRequestHandler('events/subscribe',{params:objectResult,result:objectResult},async params=>{
     try {return await subscribe(env,principal,params);}

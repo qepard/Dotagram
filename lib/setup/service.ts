@@ -5,6 +5,7 @@ import { botInfoSchema, encryptionKey, numericId, telegramConfig } from '../tele
 import { telegramClientOptions, type TelegramFetch } from '../telegram/client';
 import { callbackUrl } from '../events/callback';
 import { telegramUpdateTypes } from '../telegram/normalize';
+import { topicGroup } from '../telegram/topic';
 
 export const emptySetupArgs = z.object({}).strict();
 export const nonceArgs = z.object({nonce:z.string().regex(/^dotagram-verify-[0-9a-f]{32}$/)}).strict();
@@ -132,7 +133,7 @@ export class SetupService {
     const bot=await this.identity(),state=await this.webhook();
     if(state==='matching' && !confirmReplacement) return {status:'already_configured'};
     if(state!=='absent' && !confirmReplacement) return {status:'conflict'};
-    if(bot.can_join_groups || bot.supports_inline_queries || bot.can_connect_to_business ||
+    if((bot.can_join_groups && !topicGroup(this.env)) || bot.supports_inline_queries || bot.can_connect_to_business ||
       bot.has_topics_enabled || bot.allows_users_to_create_topics)
       throw new Failure('bot_features_incompatible');
     try {
