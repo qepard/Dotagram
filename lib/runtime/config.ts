@@ -22,9 +22,9 @@ export function owner(request: Request, env: Env) {
   if (!principal || principal !== env.OWNER_USER_ID) throw new Failure('unauthorized');
   return principal;
 }
-export async function boundedText(request: {body:ReadableStream<Uint8Array>|null}, max: number) {
+export async function boundedBytes(request: {body:ReadableStream<Uint8Array>|null}, max: number) {
   const reader = request.body?.getReader();
-  if (!reader) return '';
+  if (!reader) return new Uint8Array();
   const chunks: Uint8Array[] = []; let length = 0;
   try {
     while (true) {
@@ -36,5 +36,8 @@ export async function boundedText(request: {body:ReadableStream<Uint8Array>|null
   } finally { reader.releaseLock(); }
   const bytes = new Uint8Array(length); let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  return bytes;
+}
+export async function boundedText(request: {body:ReadableStream<Uint8Array>|null}, max: number) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(await boundedBytes(request,max));
 }

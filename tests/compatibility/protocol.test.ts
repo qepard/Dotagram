@@ -6,7 +6,7 @@ import {eventNames} from '../../lib/telegram/normalize';
 import {database} from '../support/database';
 import {env,rpc,subscription} from '../support/fixtures';
 afterEach(()=>vi.restoreAllMocks());
-it('advertises modern discovery, exactly five tools and two strict webhook events',async()=>{
+it('advertises modern discovery, strict MCP tools and two strict webhook events',async()=>{
   const e=env(database().db);
   const discover=await (await handleMcp(rpc('server/discover'),e)).json() as any;
   expect(discover.error).toBeUndefined();expect(discover.result.supportedVersions).toContain('2026-07-28');
@@ -15,6 +15,14 @@ it('advertises modern discovery, exactly five tools and two strict webhook event
   expect(catalog.result.tools.map((t:any)=>t.name).sort()).toEqual([...toolNames].sort());
   for(const tool of catalog.result.tools) expect(tool.inputSchema.additionalProperties).toBe(false);
   expect(catalog.result.tools.find((t:any)=>t.name==='telegram_send_message').inputSchema.properties.text.maxLength).toBe(4096);
+  for(const name of ['telegram_send_photo','telegram_send_file']) {
+    const tool=catalog.result.tools.find((t:any)=>t.name===name);
+    expect(tool._meta['openai/fileParams']).toEqual(['file']);
+    const file=tool.inputSchema.properties.file;
+    expect(Object.keys(file.properties).sort()).toEqual(['download_url','file_id','file_name','mime_type']);
+    expect(file.required).toEqual(['download_url','file_id']);
+    expect(file.additionalProperties).toBe(false);
+  }
   const events=await (await handleMcp(rpc('events/list'),e)).json() as any;
   expect(events.result.events.map((v:any)=>v.name)).toEqual(eventNames);
   expect(events.result.events[0].inputSchema.additionalProperties).toBe(false);

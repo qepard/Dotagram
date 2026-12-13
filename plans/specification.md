@@ -20,7 +20,7 @@ SlackDot establishes the feasibility of delivering MCP Events through ChatGPT Si
 2. Use one Telegram bot and one explicitly configured, verified numeric Telegram human-owner ID per deployment.
 3. Exactly one Dot controls the bot at a time. This is an operating constraint, not a distributed ownership or agent-routing system. Multiple subscriptions from that Dot are permitted.
 4. Support only the owner's ordinary private bot conversation. Reject other users, groups, supergroups, channels, and business-account messaging. Do not enable private-chat forum topic mode for this version.
-5. Support text messages only, including events for new and edited owner messages; bot message sending, editing, and deletion; and setting or clearing bot reactions.
+5. Support text and images in new and edited owner messages. Allow the Dot to send text, photos, and files, edit bot text, delete bot messages, and set or clear bot reactions.
 6. Host the entire application on Sites. Use public HTTP reachability for Telegram ingress and server-side owner authorization for protected operations. Do not add external schedulers, separate delivery infrastructure, or a durable payload queue.
 7. Preserve MCP 2.0 HTTP, protocol revision `2026-07-28`, with OpenAI's webhook Events profile and the SDK-owned core protocol.
 8. D1 stores current subscriptions and minimal opaque event/subscription deduplication metadata only. Message payloads, delivery attempts, feedback outcomes, and tool-write results remain invocation-local.
@@ -39,7 +39,7 @@ Sections below resolve routine implementation details within these decisions. Ve
 
 1. The owner has started a private conversation with the bot, and the intended Dot has an active native event subscription.
 2. Telegram sends an update to `POST /telegram/webhook`.
-3. Dotagram authenticates the webhook, validates the update, verifies its private-chat and human-owner identity, and normalizes the supported text event in memory.
+3. Dotagram authenticates the webhook, validates the update, verifies its private-chat and human-owner identity, and normalizes the supported text or image event in memory.
 4. Dotagram registers bounded background work and promptly acknowledges Telegram. It does not wait for ChatGPT or a Telegram API call before acknowledging.
 5. Background work selects eligible subscriptions, claims each event/subscription pair, and delivers signed callbacks.
 6. A successful callback acknowledges receipt. The Dot decides how to act using its existing context and the user's automation instructions.
@@ -49,13 +49,13 @@ Installation alone does not instruct the Dot to answer messages. The native auto
 
 ### Dot-to-owner messages
 
-The Dot sends text to the fixed owner destination, optionally as a reply to a particular message. A confirmed send returns the actual message identifier and a signed reference for subsequent edits/deletes. Repeated sends can produce duplicates. A timeout does not prove that Telegram rejected a write.
+The Dot sends text, photos, and files to the fixed owner destination, optionally as a reply to a particular message. A confirmed send returns the actual message identifier and a signed reference for deletion and for edits to text messages. Repeated sends can produce duplicates. A timeout does not prove that Telegram rejected a write.
 
 The owner must initiate the bot conversation before the bot can message them. Installation must verify this prerequisite. [Telegram bot introduction](https://core.telegram.org/bots#how-are-bots-different-from-users)
 
 ### Explicit exclusions
 
-- Media, attachments, voice, transcription, stickers, location, contacts, polls, and media-album assembly. Captions alone do not make media messages supported text messages.
+- Incoming non-image attachments, voice, transcription, stickers, location, contacts, polls, and media-album assembly. Captions are carried only for supported images.
 - Message history, exact-message lookup, search, user discovery, arbitrary DM creation, and thread reconstruction.
 - Incoming reaction events and ordinary DM deletion events. Do not advertise events that the supported Telegram integration cannot supply.
 - Inline bots, callback buttons, games, payments, business connections, topic management, and streaming drafts.
@@ -94,13 +94,13 @@ Do not add grammY sessions, conversations, runner/long-polling infrastructure, o
 worker/index.ts                 Sites Worker entry and waitUntil access
 lib/runtime/                    Configuration, authorization, routing, crypto
 lib/telegram/receiver.ts         Authenticated webhook ingress and grammY adapter
-lib/telegram/normalize.ts        Owner-text event schemas and normalization
+lib/telegram/normalize.ts        Owner text and image event schemas and normalization
 lib/telegram/service.ts         Fixed-destination Telegram API operations
 lib/telegram/message-reference.ts  Stateless bot-message provenance
 lib/telegram/feedback.ts         One-shot typing and failure replies
 lib/setup/                      Owner authorization, strict installation actions, sanitized bootstrap API access
 lib/events/                     Subscriptions, callbacks, deduplication, budgets
-lib/mcp/server.ts               Five tools and Events extension methods
+lib/mcp/server.ts               Tools and Events extension methods
 lib/storage.ts                  Subscription access and bounded cleanup
 db/schema.ts                    Current subscription/deduplication schema
 drizzle/                        Fresh initial migration and later migrations
@@ -173,7 +173,7 @@ Do not drop pending updates on ordinary redeployment or secret rotation. The rev
 
 ## 7. MCP tools
 
-Expose exactly these initial tools, with strict input/output schemas and accurate annotations. Reject unknown fields. Report sanitized, categorized errors and a retry delay when available.
+Expose these tools with strict input schemas, strict structured output schemas where applicable, and accurate annotations. Reject unknown fields. Report sanitized, categorized errors and a retry delay when available.
 
 | Tool | Input | Confirmed result |
 | --- | --- | --- |
@@ -182,6 +182,11 @@ Expose exactly these initial tools, with strict input/output schemas and accurat
 | `telegram_edit_message` | `message_reference`, replacement `text` | Exact message target and confirmed edit result |
 | `telegram_delete_message` | `message_reference` | Exact message target and confirmed deletion result |
 | `telegram_set_reaction` | `message_id`, `emoji` or explicit `null` to clear | Exact target and confirmed requested reaction state |
+| `telegram_read_image` | Signed `image_reference` from an owner DM event | JPEG, PNG, or WebP as an MCP image content block, up to 2 MiB |
+| `telegram_send_photo` | ChatGPT `file`, optional `caption` and `reply_to_message_id` | Confirmed photo message and signed deletion reference |
+| `telegram_send_file` | ChatGPT `file`, optional `caption` and `reply_to_message_id` | Confirmed document message and signed deletion reference |
+
+Photo and document sends use ChatGPT file parameters. Download at most 10 MiB over HTTPS from OpenAI's `oaiusercontent.com` file subdomains. Reject redirects and arbitrary URLs. Upload the bytes to Telegram in one multipart write to the configured owner DM. Validate photo bytes as JPEG, PNG, or WebP and limit plain-text captions to 1,024 Unicode characters. Download Telegram images only from paths returned by Telegram for a valid signed image reference. References expire after 24 hours and bind the Site principal, bot, and private-chat owner. Keep file bytes in request memory only.
 
 Message text is plain text in this version. Do not expose parse modes, arbitrary entities, reply markup, or HTML/Markdown rendering. Validate nonempty text against Telegram's 4,096-character limit, reject oversized writes, and do not silently truncate or automatically split one tool call into several sends. Verify Unicode boundary handling in tests. [Telegram text sending](https://core.telegram.org/bots/api#sendmessage)
 
@@ -209,8 +214,8 @@ Send is non-idempotent. Do not advertise edit/delete as stored-result replay ope
 
 | Event | Source | Meaning |
 | --- | --- | --- |
-| `telegram.message.created` | Eligible owner text `message` update | A new text message was received from the owner |
-| `telegram.message.updated` | Eligible owner text `edited_message` update | Telegram supplied an updated message snapshot |
+| `telegram.message.created` | Eligible owner text or image `message` update | A new message was received from the owner |
+| `telegram.message.updated` | Eligible owner text or image `edited_message` update | Telegram supplied an updated message snapshot |
 
 Subscription `arguments` is a required empty object. No sender, conversation, mention, wildcard, or thread filters are needed for the fixed owner DM. Preserve independent delivery to each subscription; overlap can intentionally notify the Dot more than once.
 
@@ -221,7 +226,8 @@ An edited event carries the current text, not a diff or previous version. Withou
 Use the MCP envelope `eventId`, `name`, `timestamp`, `data`, and `cursor: null`. `data` contains:
 
 - `bot_id`, `chat_id`, `sender_user_id`, `message_id`, and `update_id`.
-- Full supported `text`, without Slack-style preview truncation and a nonexistent history-tool fallback.
+- Full supported `text`. For an image message, this is its caption or the empty string.
+- Optional `image.image_reference` for one photo rendition or a supported image document. Send the image bytes only in response to an authorized MCP tool call.
 - `message_date`, plus `edit_date` for updated messages.
 - Nullable `reply_to_message_id`, without copying the replied-to message body or traversing reply chains.
 
@@ -324,7 +330,7 @@ Only current configuration, necessary subscription records, and the specified op
 
 This section replaces the local Python installation workflow. All Telegram installation calls execute inside the deployed Worker with its Sites-managed secrets. The owner enters the bot token once, directly into Sites settings. The installer generates the stable encryption/webhook keys and saves them through supported Sites secret inputs. No secret readback, Dotagram credential form, local Telegram script/command, process-environment credential handoff, or credential file is required or permitted. Supported Sites source/build/publication helpers remain in use.
 
-Sites tools remain responsible for saving environment settings and applying deployments. The Worker does not receive Sites management credentials, update its own environment, or persist enrollment state. Setup offers four fixed actions, not arbitrary methods, URLs, destinations, or configuration mutation. Keep the existing five MCP tools and two events unchanged.
+Sites tools remain responsible for saving environment settings and applying deployments. The Worker does not receive Sites management credentials, update its own environment, or persist enrollment state. Setup offers four fixed actions, not arbitrary methods, URLs, destinations, or configuration mutation.
 
 The public repository contains reusable source and an unbound hosting manifest, not an installation. Keep generated Site IDs and deployment-specific manifest changes in a separate deployment checkout/private Sites source repository. Keep owner/bot configuration and installation/hosted-acceptance records out of the public repository. Fresh installation is the default; only resume a Site explicitly identified by the user after verifying it exists and is accessible.
 
@@ -408,7 +414,7 @@ Use synthetic fixtures. Before deployment, test and type-check the changed imple
 - Ingress authentication, malformed/oversized input, Unicode text boundaries, and rejection of every unsupported sender/chat/context. Extra Telegram fields are accepted but excluded from normalized payloads; unknown update variants are acknowledged without delivery or storage.
 - No foreground callback/API wait; background registration is required before success. No work escapes its shared deadline.
 - New/edit payloads, full-text preservation, reply-ID-only projection, stable event IDs, duplicate updates, distinct edits, and out-of-order updates.
-- Strict agreement between advertised schemas and runtime validation, rejection of unknown MCP tool/subscription arguments, SDK protocol handling, five tools, two events, and absence of Slack catalog entries.
+- Strict agreement between advertised schemas and runtime validation, rejection of unknown MCP tool/subscription arguments, SDK protocol handling, the tool catalog, two events, and absence of Slack catalog entries.
 - Subscription idempotency, independent fanout, refresh, expiry, canonical unsubscribe across installation bindings without Telegram credentials, secret rotation, immutable binding on refresh, owner isolation, and callback policy/challenge failures.
 - Simultaneous claims, abandoned/failed claims, stale-token fencing, fixed 25-hour expiry, reclaim boundaries, bounded cleanup, storage failures, and key changes.
 - Success, transient recovery, retry exhaustion, permanent failure, long retry delays, cancellation, interruption, and success-record failures.

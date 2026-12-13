@@ -17,7 +17,7 @@ This plan was written before implementation. The local application and validatio
 ## 2. Constraints that apply to every task
 
 - One bot, one explicitly configured Telegram human owner, and one controlling Dot per deployment. Multiple subscriptions from that Dot remain supported.
-- Only ordinary owner DMs and text messages. Expose five tools and two message events, with no arbitrary destinations or history tools.
+- Only ordinary owner DMs. Accept text and supported images, and allow outbound text, photos, and files. Keep two message events with no arbitrary destinations or history tools.
 - Store only subscriptions and the specified five-column opaque deduplication table. No message payloads, write results, feedback history, or additional lifecycle state.
 - Keep the fixed 25-hour deduplication window, 45-second claims, shared 20-second callback deadline, and 25-second final feedback deadline.
 - Use one-shot typing after confirmed new-message delivery. Do not add persistent status, automatic eyes delivery receipts, or repeated typing refreshes. An explicitly requested eyes reaction remains available through the reaction tool.
@@ -122,7 +122,7 @@ Tasks describe a dependency order, not separate releases. Add focused tests alon
 
 1. Add `POST /telegram/webhook` with bounded body reading and constant-time secret validation. Validate required fields and recognized excluded contexts; tolerate unknown Telegram fields and ignore unsupported update variants.
 2. Initialize grammY without a foreground API request. Complete normalization and register work with `ctx.waitUntil()` before acknowledging an eligible update. If required configuration/background execution is unavailable, fail rather than claim work was scheduled.
-3. Use only `message` and `edited_message`. Other users, groups, media, business/topic contexts, and lifecycle updates receive no delivery, persisted data, or automatic bot reply.
+3. Use only `message` and `edited_message`. Other users, groups, unsupported attachments, business/topic contexts, and lifecycle updates receive no delivery, persisted data, or automatic bot reply.
 4. Adapt subscription selection, current-state rechecks, bot-identity checks, claim acquisition, and signed callback fanout. All work shares the original invocation deadline; do not restart a budget per subscription or attempt.
 5. Preserve the specification's retry classification and timings: 20 seconds for callbacks, at most three attempts, four-second callback caps, one/two-second backoff, longer server delays only when they fit, and at most four concurrent subscription deliveries.
 6. Clip Telegram requests to the provisional five-second cap and remaining deadline. Cancel transport work at the deadline; do not merely stop awaiting a still-running network operation.
@@ -158,7 +158,7 @@ Tasks describe a dependency order, not separate releases. Add focused tests alon
 4. Document initial public deployment without MCP publication, genuine Site-owner sign-in, applied runtime configuration, identity-boundary checks, webhook registration, MCP enablement, and intended-Dot handoff in dependency order.
 5. Specify the webhook URL, secret handling, update allowlist, and initial connection limit of one. Routine redeployment must preserve pending updates, Site identity, subscriptions, and keys.
 6. Document the distinction between saved settings and deployed settings; preserve installation IDs and progress on resume. Keep masked secrets out of execution paths and credentials out of chat, arguments, URLs exposed to users, and logs.
-7. Write the plugin skill as a reference for the actual five tools, two events, signed references, empty subscription arguments, and limitations. The intended Dot owns its response instructions and native automation.
+7. Write the plugin skill as a reference for the tool catalog, two events, signed references, empty subscription arguments, and limitations. The intended Dot owns its response instructions and native automation.
 8. Keep repository instructions focused on installation, scope preservation, supported validation, and privacy. Do not import Slack-specific requirements or prescribe a prototype-first workflow.
 
 **Validation:** all links and examples match implemented names, schemas, settings, and routes; every setup phase has a concrete completion condition; the guide works without assuming another session's local files, sign-in, or credentials. No secret values or stale Slack setup instructions remain.
@@ -171,7 +171,7 @@ Tasks describe a dependency order, not separate releases. Add focused tests alon
 
 1. Run the relevant focused tests during tasks 2–6. Once integrated, run the full test suite and TypeScript check for the exact source being evaluated, using the retained `npm test` and `npm run typecheck` scripts.
 2. Build with the supported Sites build helper and the actual deployment configuration. Validate the generated Worker, not only Node-based unit tests.
-3. Adapt the SlackDot synthetic Worker harness for ingress, all five tools, both events, callback lifecycle, and bounded delivery. Keep injected transports/test controls outside production routes and production bundles.
+3. Adapt the SlackDot synthetic Worker harness for ingress, the tool catalog, both events, callback lifecycle, and bounded delivery. Keep injected transports/test controls outside production routes and production bundles.
 4. Verify D1 migrations on a fresh database and inspect the resulting tables/columns. Test cleanup and retention using synthetic time; do not wait 25 or 72 hours for boundary tests.
 5. Inspect production imports, bundles, fixtures, and logging behavior for Slack runtime dependencies, sensitive values, raw update logging, prohibited persistence, and accidental recovery/debug endpoints.
 6. Check documentation/configuration examples and `git diff --check`. Record source revision when available, dependency versions, checks run, outcomes, and unresolved limitations without retaining live message payloads.
@@ -187,7 +187,7 @@ This task is the eventual installation/acceptance work, not authorization to dep
 
 1. Deploy the complete application through the staged configuration procedure. Reuse the same Site/plugin/database when resuming; do not create a separate compatibility service or prototype deployment.
 2. Verify public authenticated Telegram ingress alongside genuine owner MCP access and anonymous, forged-header, and signed-in non-owner rejection. Establish actual readiness, not merely rejection by an unconfigured endpoint.
-3. Verify the native plugin advertises the five tools and two events, accepts subscriptions, completes signed callback verification, and supports canonical unsubscribe. Confirm lifecycle state survives redeployment without changing the key.
+3. Verify the native plugin advertises the tool catalog and two events, accepts subscriptions, completes signed callback verification, and supports canonical unsubscribe. Confirm lifecycle state survives redeployment without changing the key.
 4. In the intended Dot, create the requested native automation and verify a real owner text message produces a native event and a Telegram reply. Verify an owner edit produces the updated event, with correct text, identity, timestamps, and reply relationship.
 5. On isolated test messages, verify send, reply, edit, delete, set reaction, and clear reaction through the native tools. Respect the bot-authored deletion boundary and use human observation where Telegram offers no read-back API.
 6. Verify the typing API result and, where observable, its brief visual effect after callback acceptance. Do not equate successful delivery or typing with completion of the Dot's work.

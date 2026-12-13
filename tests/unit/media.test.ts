@@ -1,0 +1,64 @@
+import { expect, it, vi } from 'vitest';
+import { readImageReference } from '../../lib/telegram/image-reference';
+import { chatGptFileUrl, downloadBytes } from '../../lib/telegram/media';
+import { normalize, payloadSchema, updatedPayloadSchema } from '../../lib/telegram/normalize';
+import { TelegramService } from '../../lib/telegram/service';
+import { env, update } from '../support/fixtures';
+
+const config = env({} as D1Database);
+const original = update();
+const { text: _text, ...envelope } = original.message;
+const photo = { file_id: 'photo_file', width: 640, height: 480 };
+
+it('exposes an owner photo without a caption using a signed reference to a size within budget', () => {
+  const now = Date.now();
+  const message = { ...envelope, photo: [
+    { ...photo, file_id: 'oversize', width: 1280, file_size: 3 * 1024 * 1024 },
+    { ...photo, file_id: 'thumbnail', width: 90, height: 90 },
+    photo,
+  ] };
+  const event = normalize({ ...original, message }, config, now)!;
+  expect(payloadSchema.parse(event.data).text).toBe('');
+  const reference = event.data.image!.image_reference;
+  expect(readImageReference(config, 'owner', reference, now)).toBe('photo_file');
+  for (const [principal, value, time] of [
+    ['stranger', reference, now], ['owner', reference+'.extra', now],
+    ['owner', reference, now+86400000],
+  ] as const) {
+    expect(() => readImageReference(config, principal, value, time)).toThrow('invalid_image_reference');
+  }
+  expect(normalize({ ...original, message: { ...message, from: { id: 765, is_bot: false } } }, config)).toBeNull();
+  expect(normalize({ ...original, message: { ...message, chat: { id: 456, type: 'group' } } }, config)).toBeNull();
+  expect(normalize({ ...original, message: { ...message, is_topic_message: true } }, config)).toBeNull();
+});
+
+it('accepts an edited image document and leaves other attachments undelivered', () => {
+  const message = { ...envelope, edit_date: 1794000010, caption: 'Synthetic caption',
+    document: { file_id: 'document_file', mime_type: 'image/png' } };
+  const event = normalize({ update_id: 11, edited_message: message }, config)!;
+  expect(updatedPayloadSchema.parse(event.data)).toMatchObject({ text: 'Synthetic caption', image: expect.any(Object) });
+  expect(normalize({ ...original, message: { ...message, document: { ...message.document, mime_type: 'application/pdf' } } }, config)).toBeNull();
+});
+
+it('rejects unauthorized image references and arbitrary file URLs before network access', async () => {
+  const transport = vi.fn();
+  const telegram = new TelegramService(config, Infinity, transport);
+  await expect(telegram.readImage({ image_reference: 'forged' }, 'owner')).rejects.toThrow('invalid_image_reference');
+  for (const download_url of ['http://files.oaiusercontent.com/example', 'https://files.oaiusercontent.com.example.com/a',
+    'https://127.0.0.1/a', 'https://test@files.oaiusercontent.com/a', 'https://files.oaiusercontent.com:8443/a']) {
+    await expect(telegram.sendMedia({ file: { download_url, file_id: 'file_example' } }, 'owner', 'document'))
+      .rejects.toThrow('file_origin_not_allowed');
+  }
+  expect(transport).not.toHaveBeenCalled();
+  expect(chatGptFileUrl('https://files.oaiusercontent.com/a?signature=demo'))
+    .toBe('https://files.oaiusercontent.com/a?signature=demo');
+});
+
+it('bounds streamed bytes and rejects redirects even with a custom transport', async () => {
+  const url = 'https://files.oaiusercontent.com/a';
+  const transport = vi.fn(async () => new Response(new Uint8Array(5)));
+  await expect(downloadBytes(url, 4, transport, Infinity)).rejects.toThrow('file_too_large');
+  expect(transport).toHaveBeenCalledWith(url, expect.objectContaining({ redirect: 'manual', cache: 'no-store' }));
+  await expect(downloadBytes(url, 4, async () => Response.redirect('https://example.com'), Infinity))
+    .rejects.toThrow('file_download_failed');
+});

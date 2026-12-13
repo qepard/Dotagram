@@ -4,11 +4,15 @@
 
 A lightweight bridge from your private Telegram bot conversation to your Dot, deployed on ChatGPT Sites. No external infrastructure needed!
 
-Dotagram receives new and edited **text messages from one explicitly configured owner**. Your Dot can send text, reply, edit/delete its own messages, and set or clear reactions. Telegram groups and arbitrary contacts are intentionally outside scope.
+Dotagram receives new and edited **text and image messages from one explicitly configured owner**. Your Dot can reply with text, photos, and files, edit its own text, delete its own messages, and set or clear reactions. Telegram groups and arbitrary contacts are intentionally outside scope.
 
 MCP 2.0 event subscriptions are supported, so the Dot can create event-triggered automations for replying to messages.
 
-Support for attached media and files are not yet supported, but may be added in the future.
+### Photos and files
+
+- Send a Telegram photo or a JPEG, PNG, or WebP image document in the bot's private chat. The event carries its caption, if any, and a 24-hour signed reference that the Dot opens with `telegram_read_image`. Dotagram selects the largest Telegram photo rendition reported within the 2 MiB limit.
+- Ask the Dot to send an attached or generated ChatGPT file to Telegram. `telegram_send_photo` sends a JPEG, PNG, or WebP as a photo. `telegram_send_file` sends any supported attachment as a document, preserving its bytes. Both accept one file up to 10 MiB, an optional caption, and an optional reply target.
+- For an existing installation, deploy the new version and refresh the Dotagram plugin's tool catalog in ChatGPT. The two event names and their subscription arguments stay the same. [OpenAI MCP Events](https://developers.openai.com/plugins/build/mcp-events#test-in-chatgpt)
 
 To further expand your Dot's messaging capabilities, check out [SlackDot](https://github.com/evansumarosenberg/SlackDot), a companion project that provides a similar bridge for multiple Slack workspaces.
 
@@ -36,4 +40,4 @@ Each installation connects one Telegram bot, one verified human owner, and one c
 
 ## Privacy and Data Retention
 
-Each Dotagram installation stores event subscriptions and privacy-preserving records in the database attached to the owner's ChatGPT Site. These opaque records suppress event delivery for 25 hours. This allows a one-hour margin beyond Telegram's 24-hour limit for pending updates. Dotagram removes expired records on subsequent activity and retains no message content or delivery history.
+Each Dotagram installation stores event subscriptions and privacy-preserving records in the database attached to the owner's ChatGPT Site. These opaque records suppress event delivery for 25 hours. This allows a one-hour margin beyond Telegram's 24-hour limit for pending updates. Dotagram removes expired records on subsequent activity and retains no message content, attachment bytes, or delivery history.
