@@ -68,7 +68,13 @@ const options={modules:modules.map(file=>({type:'ESModule',path:resolve(root,fil
     if(method==='sendMessage') {
       if(body.text.includes("couldn't confirm")) {notices++;assert.equal(body.reply_parameters.message_id,20);
         if(scenario==='notice-failure') return Response.json({ok:false,error_code:403,description:'blocked'});}
-      return Response.json({ok:true,result:{...sent(body.text),...(body.reply_parameters?{reply_to_message:{message_id:body.reply_parameters.message_id}}:{})}});
+      const reply=body.reply_parameters;
+      if(reply?.quote) {
+        assert.deepEqual(reply,{message_id:20,allow_sending_without_reply:false,
+          quote:'owner',quote_position:10,quote_entities:[{type:'bold',offset:0,length:5}]});
+      }
+      return Response.json({ok:true,result:{...sent(body.text),...(reply?{reply_to_message:{message_id:reply.message_id}}:{}),
+        ...(reply?.quote?{quote:{text:reply.quote,position:reply.quote_position}}:{})}});
     }
     if(method==='editMessageText') return Response.json({ok:true,result:sent(body.text,body.message_id)});
     assert.ok(['deleteMessage','setMessageReaction'].includes(method));return Response.json({ok:true,result:true});
@@ -99,6 +105,9 @@ try {
     `${name}: ${JSON.stringify(result)}. Media requests: ${mediaRequests.join(', ')}`);return result.structuredContent;}
   assert.equal((await tool('telegram_get_connection_info')).bot_id,'123');
   const message=await tool('telegram_send_message',{text:'Synthetic outbound'});
+  const quoted=await tool('telegram_send_message',{text:'Synthetic quote reply',reply_to_message_id:20,
+    quote:{text:'owner',position:10,entities:[{type:'bold',offset:0,length:5}]}});
+  assert.equal(quoted.reply_to_message_id,20);
   await tool('telegram_edit_message',{message_reference:message.message_reference,text:'Synthetic edited'});
   await tool('telegram_delete_message',{message_reference:message.message_reference});
   await tool('telegram_set_reaction',{message_id:20,emoji:'👀'});await tool('telegram_set_reaction',{message_id:20,emoji:null});

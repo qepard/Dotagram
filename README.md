@@ -8,6 +8,8 @@ Dotagram receives new and edited **text and image messages from one explicitly c
 
 MCP 2.0 event subscriptions are supported, so the Dot can create event-triggered automations for replying to messages.
 
+Replies with a selected fragment include the quote text and its UTF-16 position in the event. The Dot can quote an exact fragment in Telegram by passing `quote` and `reply_to_message_id` when sending text, a photo, or a file.
+
 ### Photos and files
 
 - Send a Telegram photo or a JPEG, PNG, or WebP image document in the bot's private chat. The event carries its caption, if any, and a 24-hour signed reference that the Dot opens with `telegram_read_image`. Dotagram selects the largest Telegram photo rendition reported within the 2 MiB limit.

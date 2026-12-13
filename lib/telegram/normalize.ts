@@ -4,6 +4,7 @@ import type { Env } from '../runtime/config';
 import { binding, numericId, decimalId } from './config';
 import { issueImageReference, telegramFileId, imageReference } from './image-reference';
 import { imageMime, MAX_IMAGE_BYTES } from './media';
+import { eventQuote, normalizeQuote } from './quote';
 
 export const messageId=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const updateId=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -12,7 +13,7 @@ export const filterSchema=z.object({}).strict();
 export const eventNames=['telegram.message.created','telegram.message.updated'] as const;
 const common={bot_id:decimalId,chat_id:decimalId,sender_user_id:decimalId,message_id:messageId,update_id:updateId,
   text:z.string(),image:z.object({image_reference:imageReference}).strict().optional(),
-  message_date:z.iso.datetime(),reply_to_message_id:messageId.nullable()};
+  message_date:z.iso.datetime(),reply_to_message_id:messageId.nullable(),quote:eventQuote.optional()};
 export const payloadSchema=z.object(common).strict();
 export const updatedPayloadSchema=z.object({...common,edit_date:z.iso.datetime()}).strict();
 export const eventDefinitions=()=>eventNames.map(name=>({name,
@@ -30,7 +31,7 @@ const upstreamMessage=z.object({message_id:messageId,date:unixTime,edit_date:uni
   from:z.object({id:numericId,is_bot:z.boolean()}).optional(),text:z.string().optional(),
   caption:z.string().optional(),photo:z.array(upstreamPhoto).max(16).optional(),
   document:upstreamFile.extend({mime_type:z.string().optional()}).optional(),
-  reply_to_message:z.object({message_id:messageId}).optional(),
+  reply_to_message:z.object({message_id:messageId}).optional(),quote:z.unknown().optional(),
   business_connection_id:z.string().optional(),sender_business_bot:z.object({id:numericId}).optional(),
   sender_chat:z.object({id:z.number().int().safe()}).optional(),message_thread_id:messageId.optional(),
   is_topic_message:z.boolean().optional(),direct_messages_topic:z.object({topic_id:z.number().int().safe()}).optional(),
@@ -54,8 +55,10 @@ export function normalize(value:unknown,env:Env,now=Date.now()):TelegramEvent|nu
   if(edited && m.edit_date===undefined) throw new Error('invalid_edit_date');
   const messageDate=new Date(m.date*1000).toISOString();
   const editDate=edited?new Date(m.edit_date!*1000).toISOString():undefined;
+  const quote=m.reply_to_message?normalizeQuote(m.quote):undefined;
   const data={bot_id:botId,chat_id:ownerId,sender_user_id:ownerId,message_id:m.message_id,update_id:update.update_id,
     text:m.text??m.caption??'',message_date:messageDate,reply_to_message_id:m.reply_to_message?.message_id??null,
+    ...(quote?{quote}:{}),
     ...(attachment?{image:{image_reference:issueImageReference(env,attachment.file_id,now)}}:{}),
     ...(edited?{edit_date:editDate}:{})};
   return {eventId:`evt_${hash(JSON.stringify(['dotagram-event-v1',botId,update.update_id]))}`,

@@ -23,7 +23,7 @@ export function server(env:Env,principal:string) {
   const write={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true};
   mcp.registerTool('telegram_get_connection_info',{description:'Verify this bot identity and report the fixed owner DM capabilities. Does not check whether the owner blocked the bot.',
     inputSchema:z.object({}).strict(),outputSchema:connectionSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true}},()=>tool(()=>telegram().connection()));
-  mcp.registerTool('telegram_send_message',{description:'Send plain text once to the owner DM, optionally replying to an exact message. Save the returned signed message_reference for future edits/deletes. ambiguous_write can mean the send succeeded; no history lookup or automatic resend is available.',
+  mcp.registerTool('telegram_send_message',{description:'Send plain text once to the owner DM. To reply with a native quote, pass reply_to_message_id and quote.text with the exact selected fragment; quote.position is a UTF-16 offset. Save the signed message_reference for edits/deletes. Do not retry an ambiguous write.',
     inputSchema:sendSchema,outputSchema:sentSchema,annotations:write},input=>tool(()=>telegram().send(input,principal)));
   mcp.registerTool('telegram_edit_message',{description:'Replace bot-message text using its signed reference. Preserves original provenance. One write attempt; ambiguous_write cannot be resolved by history lookup.',
     inputSchema:editSchema,outputSchema:targetResultSchema,annotations:{...write,destructiveHint:true}},input=>tool(()=>telegram().edit(input,principal)));

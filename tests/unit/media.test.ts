@@ -10,6 +10,17 @@ const original = update();
 const { text: _text, ...envelope } = original.message;
 const photo = { file_id: 'photo_file', width: 640, height: 480 };
 
+it('keeps the selected reply quote and drops unsupported quote entities', () => {
+  const quote = { text: 'Selected', position: 5, is_manual: true, entities: [
+    { type: 'bold', offset: 0, length: 8 }, { type: 'url', offset: 0, length: 8 },
+  ] };
+  const event = normalize({ ...original, message: { ...original.message, reply_to_message: { message_id: 17 }, quote } }, config)!;
+  expect(payloadSchema.parse(event.data)).toMatchObject({
+    reply_to_message_id: 17, quote: { ...quote, entities: [quote.entities[0]] },
+  });
+  expect(normalize({ ...original, message: { ...original.message, quote } }, config)?.data.quote).toBeUndefined();
+});
+
 it('exposes an owner photo without a caption using a signed reference to a size within budget', () => {
   const now = Date.now();
   const message = { ...envelope, photo: [
