@@ -2,7 +2,7 @@ import {it,expect,vi} from 'vitest';
 import {database} from '../support/database';
 import {env,subscription,update} from '../support/fixtures';
 import {classifyUsageTrigger,deliverUsageRequest} from '../../lib/codex-usage/trigger';
-import {submitCodexUsage} from '../../lib/codex-usage/report';
+import {publishUsageNotice,submitCodexUsage} from '../../lib/codex-usage/report';
 import {issueUsageRequest} from '../../lib/codex-usage/scope';
 import {usageEventName} from '../../lib/codex-usage/contracts';
 import {subscribe} from '../../lib/events/subscriptions';
@@ -32,8 +32,10 @@ it.each([true,false])('routes a deduplicated usage request without Telegram data
   const result=classifyUsageTrigger(incoming,e);
   if(!result.handled||!result.trigger) throw Error('missing trigger');
   const access=async()=>({bot_id:'123',owner_user_id:'456',bot_username:'synthetic_bot'});
-  expect(await deliverUsageRequest(e,result.trigger,now,cb,()=>now,access)).toBe(true);
-  expect(await deliverUsageRequest(e,result.trigger,now,cb,()=>now,access)).toBe(false);
+  const notice=vi.fn(async()=>({status:'published' as const}));
+  expect(await deliverUsageRequest(e,result.trigger,now,cb,()=>now,access,notice)).toBe(true);
+  expect(await deliverUsageRequest(e,result.trigger,now,cb,()=>now,access,notice)).toBe(false);
+  expect(notice).toHaveBeenCalledOnce();
   expect(post).toHaveBeenCalledOnce();
   const payload=JSON.parse(post.mock.calls[0][4]);
   expect(payload.name).toBe(dedicated?usageEventName:'telegram.message.created');
@@ -71,4 +73,19 @@ it('never creates another report after an ambiguous send',async()=>{
   await expect(submitCodexUsage(e,'owner',reading(now),send,now)).rejects.toThrow('codex_usage_write_unconfirmed');
   await expect(submitCodexUsage(e,'owner',reading(now+1000),send,now+1000)).rejects.toThrow('codex_usage_creation_unconfirmed');
   expect(send).toHaveBeenCalledOnce();
+});
+
+it('shows unavailable data and replaces that status with a real report',async()=>{
+  const e=fixture(),send=transport(),now=Date.now();
+  expect(await submitCodexUsage(e,'owner',{status:'unavailable'},send,now)).toEqual({status:'unavailable'});
+  expect(await publishUsageNotice(e,'Waiting',send,now+1,true)).toEqual({status:'unchanged'});
+  expect(await submitCodexUsage(e,'owner',reading(now+2000),send,now+2000)).toEqual({status:'published'});
+  expect(await publishUsageNotice(e,'Waiting',send,now+3000)).toEqual({status:'unchanged'});
+  expect(send.mock.calls.map(call=>call[0].split('/').at(-1))).toEqual(['sendMessage','editMessageText']);
+});
+it('shows accepted request without waiting for the actual readings',async()=>{
+  const e=fixture(),send=transport(),now=Date.now();
+  expect(await publishUsageNotice(e,'Waiting',send,now,true)).toEqual({status:'published'});
+  expect(await submitCodexUsage(e,'owner',{status:'unavailable'},send,now+1)).toEqual({status:'unavailable'});
+  expect(send.mock.calls.map(call=>call[0].split('/').at(-1))).toEqual(['sendMessage','editMessageText']);
 });

@@ -52,15 +52,29 @@ function confirms(value:unknown,target:Destination,botId:string,text:string,id?:
 export async function submitCodexUsage(env:Env,principal:string,value:unknown,transport?:TelegramFetch,
   now=Date.now()):Promise<Report> {
   if(principal!==env.OWNER_USER_ID||env.SITES_IDENTITY_VERIFIED!=='true') throw new Failure('unauthorized');
-  const target=usageDestination(env);
-  if(!target) throw new Failure('codex_usage_unconfigured');
+  if(!usageDestination(env)) throw new Failure('codex_usage_unconfigured');
   const input=submitUsageSchema.parse(value);
   const requested=input.request_id?verifyUsageRequest(env,input.request_id,now):undefined;
-  if(input.status==='unavailable') return {status:'unavailable'};
+  if(input.status==='unavailable') {
+    await publishUsageNotice(env,'Dot сообщил, что реальные показатели лимитов Codex сейчас недоступны.',transport,now);
+    return {status:'unavailable'};
+  }
   const observed=Date.parse(input.observed_at!);
   if(observed>now+120000||(requested!==undefined&&observed<requested-60000))
     throw new Failure('codex_usage_observation_invalid');
-  const body=formatUsage(input);
+  return writeUsageReport(env,formatUsage(input),observed,transport,now);
+}
+
+// Status uses the same message as a future report. Never replace actual readings
+// with a status; a fast result can arrive even before callback acknowledgment.
+export async function publishUsageNotice(env:Env,text:string,transport?:TelegramFetch,now=Date.now(),onlyIfMissing=false) {
+  return writeUsageReport(env,'Лимиты Codex\n'+text,null,transport,now,onlyIfMissing);
+}
+
+async function writeUsageReport(env:Env,body:string,observed:number|null,transport:TelegramFetch|undefined,
+  now:number,onlyIfMissing=false):Promise<Report> {
+  const target=usageDestination(env);
+  if(!target) throw new Failure('codex_usage_unconfigured');
   const key=reportKey(env),token=randomUUID();
   await env.DB.prepare('INSERT OR IGNORE INTO codex_usage_report(key,creating,lock_until) VALUES (?,0,0)').bind(key).run();
   const row=await env.DB.prepare(`UPDATE codex_usage_report SET lock_token=?,lock_until=?
@@ -74,8 +88,9 @@ export async function submitCodexUsage(env:Env,principal:string,value:unknown,tr
   };
   try {
     if(row.creating) throw new Failure('codex_usage_creation_unconfirmed');
-    if(row.observed_at!==null&&observed<row.observed_at) return {status:'stale'};
-    if(row.message_id!==null&&row.observed_at===observed) return {status:'unchanged'};
+    if(observed===null&&(row.observed_at!==null||onlyIfMissing&&row.message_id!==null)) return {status:'unchanged'};
+    if(observed!==null&&row.observed_at!==null&&observed<row.observed_at) return {status:'stale'};
+    if(observed!==null&&row.message_id!==null&&row.observed_at===observed) return {status:'unchanged'};
     const {botId}=binding(env);
     const api=createBot(env,Date.now()+15000,transport).api;
     const chat=Number(target.chatId);

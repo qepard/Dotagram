@@ -9,6 +9,7 @@ import { beginOnce } from '../events/dedup';
 import { DELIVERY_MS } from '../events/budget';
 import { usageEventName, usageInstructions } from './contracts';
 import { issueUsageRequest, usageDestination } from './scope';
+import { publishUsageNotice } from './report';
 
 export type UsageTrigger={kind:'codex_usage_trigger';eventId:string};
 const updateFields=z.object({
@@ -49,7 +50,8 @@ export function classifyUsageTrigger(value:unknown,env:Env):Classification {
 
 export async function deliverUsageRequest(env:Env,trigger:UsageTrigger,acceptedAt:number,
   callbacks=new CallbackClient(env.CALLBACK_ALLOWED_ORIGINS), clock=Date.now,
-  access=(deadline:number)=>new TelegramService(env,deadline).identity()) {
+  access=(deadline:number)=>new TelegramService(env,deadline).identity(),
+  notice=(text:string)=>publishUsageNotice(env,text,undefined,clock())) {
   if(env.SITES_IDENTITY_VERIFIED!=='true'||!env.OWNER_USER_ID||!usageDestination(env)) throw new Failure('codex_usage_unavailable');
   const {botId,ownerId}=binding(env);
   await cleanup(env,clock());
@@ -62,12 +64,22 @@ export async function deliverUsageRequest(env:Env,trigger:UsageTrigger,acceptedA
   // Prefer the dedicated subscription. A default legacy subscription is also a supported control-event carrier.
   // Choose only one callback because this request has one intended controlling Dot.
   const sub=rows.results.find(row=>!!row.secret);
-  if(!sub||clock()>=deadline) return false;
+  if(clock()>=deadline) return false;
   if(!await beginOnce(env,trigger.eventId,'codex-usage-request',clock())) return false;
+  const inform=async(text:string)=>{
+    try { await notice(text); }
+    catch { console.warn('codex_usage_notice_unconfirmed'); }
+  };
+  if(!sub) {
+    console.warn('codex_usage_subscription_missing');
+    await inform('Нет активной подписки Dot на запрос лимитов. Подключите событие codex.usage.requested.');
+    return false;
+  }
   try { await access(deadline); }
   catch(error) {
     if(error instanceof Failure&&['installation_revoked','installation_mismatch'].includes(error.category))
       await env.DB.prepare('DELETE FROM subscriptions WHERE id=? AND owner=?').bind(sub.id,env.OWNER_USER_ID).run();
+    await inform('Не удалось проверить подключение Dotagram.');
     throw error;
   }
   if(clock()>=deadline) return false;
@@ -80,7 +92,24 @@ export async function deliverUsageRequest(env:Env,trigger:UsageTrigger,acceptedA
     await decrypt(sub.previous_secret,env.SUBSCRIPTION_ENCRYPTION_KEY,sub.id):undefined;
   if(!await env.DB.prepare('SELECT id FROM subscriptions WHERE id=? AND active=1 AND expires_at>?')
     .bind(sub.id,clock()).first()) return false;
-  const response=await callbacks.post(sub.callback,secret,sub.id,trigger.eventId,payload,clock(),deadline,previous);
-  void response.body?.cancel().catch(()=>{});
-  return response.ok;
+  // Publish before launching Dot so a fast submission cannot race the pending write.
+  await inform('Запрашиваю реальные показатели у Dot.');
+  try {
+    const response=await callbacks.post(sub.callback,secret,sub.id,trigger.eventId,payload,clock(),deadline,previous);
+    void response.body?.cancel().catch(()=>{});
+    if(response.ok) {
+      console.info('codex_usage_request_accepted',sub.name===usageEventName?'dedicated':'existing');
+    } else {
+      console.warn('codex_usage_callback_rejected',response.status);
+      const text=response.status>=400&&response.status<500
+        ? 'Dot отклонил запрос лимитов. Проверьте подписку codex.usage.requested.'
+        : 'Не удалось подтвердить приём запроса лимитов у Dot.';
+      await inform(text);
+    }
+    return response.ok;
+  } catch {
+    console.warn('codex_usage_callback_unconfirmed');
+    await inform('Не удалось подтвердить приём запроса лимитов у Dot.');
+    return false;
+  }
 }
