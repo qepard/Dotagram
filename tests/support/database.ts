@@ -8,7 +8,7 @@ export function database() {
   function prepare(sql:string,values:unknown[]=[]): any {
     // Permit subscriptions, opaque deduplication and encrypted forum context.
     // Record SQL shape only; never keep event, secret or request argument values.
-    if(!/\b(subscriptions|event_dedup|topic_context|reply_status)\b/i.test(sql) || /\b(receipts|events|deliveries|delivery_notices|writes)\b/i.test(sql)) {
+    if(!/\b(subscriptions|event_dedup|topic_context|reply_status|codex_usage_report)\b/i.test(sql) || /\b(receipts|events|deliveries|delivery_notices|writes)\b/i.test(sql)) {
       throw new Error('Unexpected application table');
     }
     queries.push(sql);

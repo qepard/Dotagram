@@ -71,7 +71,7 @@ export const topicIconsSchema=z.object({
 }).strict();
 export const toolNames=['telegram_get_connection_info','telegram_send_message','telegram_edit_message','telegram_delete_message',
   'telegram_set_reaction','telegram_read_image','telegram_read_file','telegram_send_photo','telegram_send_file','telegram_manage_topic',
-  'telegram_list_topic_icons','telegram_close_response'] as const;
+  'telegram_list_topic_icons','telegram_close_response','submit_codex_usage'] as const;
 const confirmedMessage=z.object({message_id:messageId,date:z.number().int().positive().max(253402300799),
   from:z.object({id:numericId,is_bot:z.literal(true)}),chat:z.object({id:z.number().int().safe(),type:z.enum(['private','supergroup'])}),
   message_thread_id:topicIdSchema.optional(),is_topic_message:z.boolean().optional(),

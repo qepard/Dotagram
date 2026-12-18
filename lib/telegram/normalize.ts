@@ -8,13 +8,16 @@ import { eventQuote, normalizeQuote } from './quote';
 import { verifiedRetry } from './retry';
 import { chatIdSchema, GENERAL_TOPIC_ID, issueTopicReference, topicGroup, topicIdSchema, topicReferenceSchema } from './topic';
 import { responseReferenceSchema } from './response-reference';
+import { usageEventName, usageRequestSchema } from '../codex-usage/contracts';
+import { usageDestination } from '../codex-usage/scope';
 
 export const messageId=z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const updateId=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const unixTime=z.number().int().positive().max(253402300799);
 export const filterSchema=z.object({topic_id:topicIdSchema.optional(),dm_only:z.literal(true).optional()}).strict()
   .refine(filter=>!(filter.topic_id!==undefined&&filter.dm_only));
-export const eventNames=['telegram.message.created','telegram.message.updated','telegram.message.reaction_changed'] as const;
+const telegramEventNames=['telegram.message.created','telegram.message.updated','telegram.message.reaction_changed'] as const;
+export const eventNames=[...telegramEventNames,usageEventName] as const;
 export const telegramUpdateTypes=['message','edited_message','message_reaction','callback_query'] as const;
 const reactionType=z.discriminatedUnion('type',[
   z.object({type:z.literal('emoji'),emoji:z.string().min(1).max(64)}),
@@ -34,15 +37,17 @@ export const payloadSchema=z.object(common).strict();
 export const updatedPayloadSchema=z.object({...common,edit_date:z.iso.datetime()}).strict();
 export const reactionEventSchema=payloadSchema.extend({text:z.literal(''),reply_to_message_id:z.null(),reaction:reactionPayload});
 const eventDetails=[
-  {description:'New Telegram message from the owner. Pass response_reference to your reply tool, or call telegram_close_response with it when intentionally not replying. For forum history use only topic.context.',schema:payloadSchema},
+  {description:'New Telegram message from the owner, or an explicitly marked Codex usage control request. For kind codex_usage_request call submit_codex_usage only. For ordinary messages pass response_reference to your reply tool, or call telegram_close_response with it when intentionally not replying. For forum history use only topic.context.',schema:z.union([payloadSchema,usageRequestSchema])},
   {description:'Current edited Telegram message from the owner. For a forum message, use only topic.context for earlier Telegram turns and pass topic.topic_reference to replies and attachment tools.',schema:updatedPayloadSchema},
   {description:'Silent reaction change from the Telegram owner. Use the message ID and previous/current reactions as context. Do not send a reply solely because of this event.',schema:reactionEventSchema},
 ];
-export const eventDefinitions=()=>eventNames.map((name,index)=>({name,
+export const eventDefinitions=()=>[...telegramEventNames.map((name,index)=>({name,
   description:eventDetails[index].description,
   delivery:['webhook'],inputSchema:z.toJSONSchema(filterSchema),
-  payloadSchema:z.toJSONSchema(eventDetails[index].schema)}));
-export type TelegramEvent={eventId:string;name:typeof eventNames[number];timestamp:string;
+  payloadSchema:{type:'object',...z.toJSONSchema(eventDetails[index].schema)}})),{name:usageEventName,
+  description:'Request the real current Codex limits. Respond only through submit_codex_usage with request_id.',
+  delivery:['webhook'],inputSchema:z.toJSONSchema(z.object({}).strict()),payloadSchema:z.toJSONSchema(usageRequestSchema)}];
+export type TelegramEvent={eventId:string;name:typeof telegramEventNames[number];timestamp:string;
   data:z.infer<typeof payloadSchema> & {edit_date?:string};cursor:null;retry_ack?:string};
 
 // Upstream objects deliberately strip unknown fields. Only MCP inputs are strict.
@@ -105,6 +110,8 @@ export function normalize(value:unknown,env:Env,now=Date.now()):TelegramEvent|nu
   const isForum=m.chat.type==='supergroup'&&m.chat.is_forum===true&&chatId===topicGroup(env);
   const thread=isForum?(m.is_topic_message?m.message_thread_id:GENERAL_TOPIC_ID):undefined;
   if(thread===undefined && (m.chat.type!=='private'||chatId!==ownerId||m.message_thread_id!==undefined||m.is_topic_message)) return null;
+  const usage=usageDestination(env);
+  if(usage&&chatId===usage.chatId&&thread===usage.topicId) return null;
   const target=thread===undefined?undefined:{chatId,topicId:thread,messageId:m.message_id};
   const photos=m.photo?.slice().sort((a,b)=>b.width*b.height-a.width*a.height);
   const photo=photos?.find(size=>size.file_size===undefined || size.file_size<=MAX_IMAGE_BYTES);

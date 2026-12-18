@@ -33,6 +33,14 @@ Use the current event's signed `topic_reference` when reading an attachment or s
 
 Deleting a topic requires the bot's **Delete Messages** admin right and `confirm_delete: true` for the specified topic. Telegram deletes the entire topic with its messages. General can be hidden or closed. Clearing and changing pins requires **Pin Messages**. [Telegram forum methods](https://core.telegram.org/bots/api#deleteforumtopic)
 
+### Codex usage reports
+
+Optionally set `DOTAGRAM_CODEX_USAGE_TOPIC_ID` to a topic in the configured forum. Any new message from the owner in that topic requests fresh Codex limits, including messages without text. Dotagram keeps these requests outside ordinary conversation and topic history. Bot posts and edits do not trigger requests.
+
+Subscribe to `codex.usage.requested` with `{}` for a dedicated automation. An existing unfiltered new-message subscription can also carry the explicitly marked `codex_usage_request` control event. Instruct the automation to submit only actual available readings through `submit_codex_usage`, using its opaque request ID. Include the observation time, remaining percentages or amounts, and update/reset times when known. If actual readings are unavailable, submit `status: "unavailable"`; the previous report is preserved. The tool has no destination parameter. Dotagram publishes and edits the report itself, retaining only report identity and delivery coordination metadata. Ambiguous writes are not blindly repeated.
+
+For installations using the optional polling relay in `deploy/relay.py`, configure `usage_topic_id` to match the Site setting. Its credential object also requires `owner_user_id`, `bot_id`, `site_host`, `telegram_token`, `site_token`, `webhook_secret` and the configured `topic_chat_id`.
+
 To further expand your Dot's messaging capabilities, check out [SlackDot](https://github.com/evansumarosenberg/SlackDot), a companion project that provides a similar bridge for multiple Slack workspaces.
 
 ## Install with Codex or ChatGPT Work
