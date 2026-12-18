@@ -37,7 +37,7 @@ export const payloadSchema=z.object(common).strict();
 export const updatedPayloadSchema=z.object({...common,edit_date:z.iso.datetime()}).strict();
 export const reactionEventSchema=payloadSchema.extend({text:z.literal(''),reply_to_message_id:z.null(),reaction:reactionPayload});
 const eventDetails=[
-  {description:'New Telegram message from the owner, or an explicitly marked Codex usage control request. For kind codex_usage_request call submit_codex_usage only. For ordinary messages pass response_reference to your reply tool, or call telegram_close_response with it when intentionally not replying. For forum history use only topic.context.',schema:z.union([payloadSchema,usageRequestSchema])},
+  {description:'New Telegram message from the owner, or an explicitly marked Codex usage control request. For kind codex_usage_request read actual quota from an authorized source and submit with submit_codex_usage. For ordinary messages pass response_reference to your reply tool, or call telegram_close_response with it when intentionally not replying. For forum history use only topic.context.',schema:z.union([payloadSchema,usageRequestSchema])},
   {description:'Current edited Telegram message from the owner. For a forum message, use only topic.context for earlier Telegram turns and pass topic.topic_reference to replies and attachment tools.',schema:updatedPayloadSchema},
   {description:'Silent reaction change from the Telegram owner. Use the message ID and previous/current reactions as context. Do not send a reply solely because of this event.',schema:reactionEventSchema},
 ];
@@ -45,7 +45,7 @@ export const eventDefinitions=()=>[...telegramEventNames.map((name,index)=>({nam
   description:eventDetails[index].description,
   delivery:['webhook'],inputSchema:z.toJSONSchema(filterSchema),
   payloadSchema:{type:'object',...z.toJSONSchema(eventDetails[index].schema)}})),{name:usageEventName,
-  description:'Request the real current Codex limits. Respond only through submit_codex_usage with request_id.',
+  description:'Request current Codex quota readings from an authorized source for owner-configured reporting. Submit with submit_codex_usage and request_id.',
   delivery:['webhook'],inputSchema:z.toJSONSchema(z.object({}).strict()),payloadSchema:z.toJSONSchema(usageRequestSchema)}];
 export type TelegramEvent={eventId:string;name:typeof telegramEventNames[number];timestamp:string;
   data:z.infer<typeof payloadSchema> & {edit_date?:string};cursor:null;retry_ack?:string};

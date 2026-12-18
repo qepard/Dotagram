@@ -56,7 +56,17 @@ export async function submitCodexUsage(env:Env,principal:string,value:unknown,tr
   const input=submitUsageSchema.parse(value);
   const requested=input.request_id?verifyUsageRequest(env,input.request_id,now):undefined;
   if(input.status==='unavailable') {
-    await publishUsageNotice(env,'Dot сообщил, что реальные показатели лимитов Codex сейчас недоступны.',transport,now);
+    const reasons={
+      source_unavailable:'Источник показателей недоступен.',
+      source_error:'Ошибка при получении показателей.',
+      no_readings:'Источник не вернул показатели.',
+      access_denied:'Доступ к показателям или их передаче ограничен.',
+      other:'Другая причина.',
+    };
+    const reason=input.unavailable_reason;
+    console.info('codex_usage_unavailable',reason??'unspecified');
+    const notice='Dot сообщил, что реальные показатели лимитов Codex сейчас недоступны.';
+    await publishUsageNotice(env,reason?`${notice}\n${reasons[reason]}`:notice,transport,now);
     return {status:'unavailable'};
   }
   const observed=Date.parse(input.observed_at!);
