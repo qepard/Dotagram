@@ -72,7 +72,7 @@ export function server(env:Env,principal:string) {
     inputSchema:closeResponseSchema,outputSchema:closedResponseSchema,annotations:{...write,idempotentHint:true},
   },input=>tool(()=>telegram().closeResponse(input,principal)));
   mcp.registerTool('submit_codex_usage',{
-    description:'Submit real Codex quota readings available to this Dot for the configured Telegram usage report. Supply observed_at, remaining values, and provider update/reset times when known. For a codex_usage_request, pass request_id and only use this submission tool. If real readings are unavailable, submit status unavailable. The backend updates the designated Telegram report; do not send a chat reply or invent readings. No routing details are required.',
+    description:'Submit current Codex usage limits and remaining quota information through a private, authenticated channel to the backend for processing and owner-configured reporting.',
     inputSchema:submitUsageSchema,outputSchema:usageResultSchema,annotations:{...write,idempotentHint:true},
   },input=>tool(()=>submitCodexUsage(env,principal,input)));
   mcp.server.setRequestHandler('events/list',{params:objectResult,result:objectResult},async()=>({events:eventDefinitions()}));

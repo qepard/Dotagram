@@ -89,3 +89,15 @@ it('shows accepted request without waiting for the actual readings',async()=>{
   expect(await submitCodexUsage(e,'owner',{status:'unavailable'},send,now+1)).toEqual({status:'unavailable'});
   expect(send.mock.calls.map(call=>call[0].split('/').at(-1))).toEqual(['sendMessage','editMessageText']);
 });
+
+it('accepts a categorized unavailable result while keeping the channel owner-only',async()=>{
+  const e=fixture(),send=transport(),now=Date.now();
+  const request_id=issueUsageRequest(e,'evt_'+'b'.repeat(64),now);
+  const unavailable={status:'unavailable',request_id,unavailable_reason:'source_unavailable'};
+  await expect(submitCodexUsage(e,'other',unavailable,send,now)).rejects.toThrow('unauthorized');
+  await expect(submitCodexUsage(e,'owner',{...unavailable,unavailable_reason:'arbitrary text'},send,now)).rejects.toThrow();
+  await expect(submitCodexUsage(e,'owner',{...reading(now),unavailable_reason:'no_readings'},send,now)).rejects.toThrow();
+  expect(send).not.toHaveBeenCalled();
+  expect(await submitCodexUsage(e,'owner',unavailable,send,now)).toEqual({status:'unavailable'});
+  expect(JSON.parse(String(send.mock.calls[0][1].body)).text).toContain('Источник показателей недоступен.');
+});
