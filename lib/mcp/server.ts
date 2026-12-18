@@ -8,6 +8,8 @@ import { TelegramService, sendSchema, sendMediaSchema, editSchema, targetSchema,
 import { readFileSchema, readImageSchema } from '../telegram/media';
 import { eventDefinitions } from '../telegram/normalize';
 import { subscribe, unsubscribe } from '../events/subscriptions';
+import { submitUsageSchema, usageResultSchema } from '../codex-usage/contracts';
+import { submitCodexUsage } from '../codex-usage/report';
 
 const objectResult=z.record(z.string(),z.unknown());
 function toolError(e:unknown) {
@@ -69,6 +71,10 @@ export function server(env:Env,principal:string) {
     description:'If you intentionally choose not to reply to a new Telegram message, close its waiting status with the event’s response_reference. Sends no reply. Dotagram owns the status message.',
     inputSchema:closeResponseSchema,outputSchema:closedResponseSchema,annotations:{...write,idempotentHint:true},
   },input=>tool(()=>telegram().closeResponse(input,principal)));
+  mcp.registerTool('submit_codex_usage',{
+    description:'Submit real Codex quota readings available to this Dot for the configured Telegram usage report. Supply observed_at, remaining values, and provider update/reset times when known. For a codex_usage_request, pass request_id and only use this submission tool. If real readings are unavailable, submit status unavailable. The backend updates the designated Telegram report; do not send a chat reply or invent readings. No routing details are required.',
+    inputSchema:submitUsageSchema,outputSchema:usageResultSchema,annotations:{...write,idempotentHint:true},
+  },input=>tool(()=>submitCodexUsage(env,principal,input)));
   mcp.server.setRequestHandler('events/list',{params:objectResult,result:objectResult},async()=>({events:eventDefinitions()}));
   mcp.server.setRequestHandler('events/subscribe',{params:objectResult,result:objectResult},async params=>{
     try {return await subscribe(env,principal,params);}

@@ -165,7 +165,7 @@ try {
   for(const file of readdirSync('drizzle').filter(f=>f.endsWith('.sql')).sort())
     for(const sql of readFileSync(`drizzle/${file}`,'utf8').split('--> statement-breakpoint').map(s=>s.trim()).filter(Boolean)) await db.prepare(sql).run();
   const tables=(await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").all()).results.map(r=>r.name).sort();
-  assert.deepEqual(tables,['event_dedup','reply_status','subscriptions','topic_context']);
+  assert.deepEqual(tables,['codex_usage_report','event_dedup','reply_status','subscriptions','topic_context']);
   for(const principal of ['owner','other']) {
     const page=await runtime.dispatchFetch('http://localhost/setup',{headers:{'oai-authenticated-user-id':principal,'oai-authenticated-user-email':'synthetic@example.com'}});
     const html=await page.text();assert.equal(page.status,200);assert.equal(html.includes('TELEGRAM_BOT_TOKEN'),principal==='owner');
@@ -179,7 +179,7 @@ try {
   }
   await rpc('tools/list',{},'other');await rpc('tools/list',{},'');
   assert.ok((await rpc('server/discover')).supportedVersions.includes('2026-07-28'));
-  assert.equal((await rpc('tools/list')).tools.length,12);assert.equal((await rpc('events/list')).events.length,3);
+  assert.equal((await rpc('tools/list')).tools.length,13);assert.equal((await rpc('events/list')).events.length,4);
   async function tool(name,args={}) {const result=await rpc('tools/call',{name,arguments:args});assert.ok(!result.isError,
     `${name}: ${JSON.stringify(result)}. Media requests: ${mediaRequests.join(', ')}`);return result.structuredContent;}
   assert.equal((await tool('telegram_get_connection_info')).bot_id,'123');

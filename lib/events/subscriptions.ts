@@ -7,6 +7,7 @@ import { cleanup, type Subscription } from '../storage';
 import { CallbackClient, validateSecret } from './callback';
 import { TelegramService } from '../telegram/service';
 import { topicGroup } from '../telegram/topic';
+import { usageEventName } from '../codex-usage/contracts';
 
 const SUBSCRIPTION_LIFETIME_MS = 72 * 60 * 60 * 1000;
 
@@ -32,6 +33,7 @@ export async function subscribe(env: Env, principal: string, value: unknown, cal
   if(principal!==env.OWNER_USER_ID || env.SITES_IDENTITY_VERIFIED!=='true') throw new Failure('unauthorized');
   if(input.arguments.topic_id!==undefined && (!topicGroup(env)||input.name==='telegram.message.reaction_changed'))
     throw new Failure('topic_subscription_unavailable');
+  if(input.name===usageEventName&&Object.keys(input.arguments).length) throw new Failure('invalid_codex_usage_filter');
   encryptionKey(env);
   const {botId,ownerId}=binding(env);
   await identity();

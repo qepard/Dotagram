@@ -22,3 +22,7 @@ export const replyStatus = sqliteTable('reply_status', {
   bannerId:integer('banner_id'), bannerStage:text('banner_stage'), attempted:integer('attempted').notNull(),
   lockToken:text('lock_token'), lockUntil:integer('lock_until').notNull(), expiresAt:integer('expires_at').notNull(),
 }, table=>[index('reply_status_expiry').on(table.expiresAt)]);
+export const codexUsageReport=sqliteTable('codex_usage_report',{
+  key:text('key').primaryKey(),messageId:integer('message_id'),observedAt:integer('observed_at'),
+  creating:integer('creating').notNull(),lockToken:text('lock_token'),lockUntil:integer('lock_until').notNull(),
+});
